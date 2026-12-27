@@ -2,6 +2,8 @@ name: Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
   workflow_dispatch:
@@ -23,12 +25,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Lua 5.1 and LuaJIT
-        run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends lua5.1 luajit
-
-      - name: Resolve and validate release version
+      - name: Resolve version and check release state
         id: meta
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           version=$(python3 scripts/build.py version)
           tag="v${version}"
@@ -36,21 +37,46 @@ jobs:
             echo "Tag ${GITHUB_REF_NAME} does not match Trashed/Trashed.toc Version (${version})." >&2
             exit 1
           fi
-          printf 'version=%s\ntag=%s\n' "$version" "$tag" >> "$GITHUB_OUTPUT"
+
+          view_err=""
+          release_exists="false"
+          if view_err=$(gh release view "$tag" 2>&1 >/dev/null); then
+            release_exists="true"
+          elif [[ "$view_err" != *"release not found"* ]]; then
+            echo "gh release view failed: $view_err" >&2
+            exit 1
+          fi
+
+          should_release="true"
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF_TYPE}" == "branch" && "${release_exists}" == "true" ]]; then
+            echo "Release ${tag} already exists; skipping automatic release on ${GITHUB_REF_NAME}."
+            should_release="false"
+          fi
+
+          printf 'version=%s\ntag=%s\nrelease_exists=%s\nshould_release=%s\n' \
+            "$version" "$tag" "$release_exists" "$should_release" >> "$GITHUB_OUTPUT"
+
+      - name: Install Lua 5.1 and LuaJIT
+        if: steps.meta.outputs.should_release == 'true'
+        run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends lua5.1 luajit
 
       - name: Build and verify release zip
+        if: steps.meta.outputs.should_release == 'true'
         run: python3 scripts/build.py package --out dist
 
       - name: Generate release notes
+        if: steps.meta.outputs.should_release == 'true'
         env:
           NOTES_FILE: ${{ runner.temp }}/release-notes.md
         run: python3 scripts/build.py notes --out "$NOTES_FILE"
 
       - name: Publish GitHub Release
+        if: steps.meta.outputs.should_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.meta.outputs.tag }}
           VERSION: ${{ steps.meta.outputs.version }}
+          RELEASE_EXISTS: ${{ steps.meta.outputs.release_exists }}
           NOTES_FILE: ${{ runner.temp }}/release-notes.md
         run: |
           zip_file="dist/Trashed-${VERSION}.zip"
@@ -60,25 +86,19 @@ jobs:
             extra+=(--prerelease)
           fi
 
-          view_err=""
-          if view_err=$(gh release view "$TAG" 2>&1 >/dev/null); then
+          if [[ "$RELEASE_EXISTS" == "true" ]]; then
             gh release edit "$TAG" --notes-file "$NOTES_FILE" "${extra[@]}"
             gh release upload "$TAG" "$zip_file" "$sha_file" --clobber
-          elif [[ "$view_err" == *"release not found"* ]]; then
-            if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-              gh release create "$TAG" "$zip_file" "$sha_file" \
-                --verify-tag \
-                --title "Trashed! Combat Analysis ${TAG}" \
-                --notes-file "$NOTES_FILE" \
-                "${extra[@]}"
-            else
-              gh release create "$TAG" "$zip_file" "$sha_file" \
-                --target "$GITHUB_SHA" \
-                --title "Trashed! Combat Analysis ${TAG}" \
-                --notes-file "$NOTES_FILE" \
-                "${extra[@]}"
-            fi
+          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            gh release create "$TAG" "$zip_file" "$sha_file" \
+              --verify-tag \
+              --title "Trashed! Combat Analysis ${TAG}" \
+              --notes-file "$NOTES_FILE" \
+              "${extra[@]}"
           else
-            echo "gh release view failed: $view_err" >&2
-            exit 1
+            gh release create "$TAG" "$zip_file" "$sha_file" \
+              --target "$GITHUB_SHA" \
+              --title "Trashed! Combat Analysis ${TAG}" \
+              --notes-file "$NOTES_FILE" \
+              "${extra[@]}"
           fi
