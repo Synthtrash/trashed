@@ -1,6 +1,6 @@
-<h1 align="center">
-  <img src="docs/images/banner.png" alt="Trashed! Combat Analysis" width="282">
-</h1>
+<p align="center">
+  <img src="docs/images/banner.jpg" alt="Trashed! Combat Analysis for WoW 3.3.5a" width="100%">
+</p>
 
 <p align="center">
   A combat meter, timeline analyser, and personal best tracker for WoW 3.3.5a and Project Ebonhold.
