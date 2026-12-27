@@ -1,12 +1,12 @@
 # Trashed! Combat Analysis
 
-A combat meter, timeline analyzer, and personal best tracker for WoW 3.3.5a and Project Ebonhold.
+A combat meter, timeline analyser, and personal best tracker for WoW 3.3.5a and Project Ebonhold.
 
 Old 3.3.5a meters tell you who topped the fight, then stop there. Trashed! is built so you can actually figure out why a pull felt good or went sideways. You get live DPS, healing, absorbs, raid-wide death recaps, wall-clock clear times, side-by-side run comparisons, and a second-by-second timeline, without dragging down your framerate on a potato PC.
 
 ## Install
 
-1. Download `Trashed-1.3.0.zip` from [Releases](https://github.com/synthtrash/Trashed/releases).
+1. Download `Trashed-1.3.0.zip` from [Releases](https://github.com/Synthtrash/Trashed/releases).
 2. Extract it into your `Interface/AddOns/` folder so the path looks like `Interface/AddOns/Trashed/Trashed.toc`.
 3. Restart the game or run `/reload`.
 4. Type `/trashed settings` to tweak the layout, or click the gear icon in the meter header.
@@ -17,29 +17,29 @@ If you downloaded the repository source instead of a release zip, copy the inner
 
 - **Damage, healing, and shields.** Live player, pet, and spell breakdowns with both Active Time DPS (merges downtime gaps under 5 seconds, enabled by default) and Segment DPS. Hover any player to see both numbers together. Healing tracks overheal percentages and shield absorbs.
 - **Taken and raid-wide death recaps.** Records incoming damage and death logs for everyone in your party or raid, not just yourself, so you can see the exact hit sequence that killed someone.
-- **Buffs and procs.** Tracks active buff uptime and learns live proc descriptions (including Ebonhold custom procs like Black Magic, Anticipation, and Archmage's Mark) the first time they trigger on your character.
-- **Avoidance and mitigation.** Logs outgoing and incoming parries, dodges, misses, blocks, resists, immunes, deflects, and evades without skewing your DPS math.
+- **Buffs and procs.** Tracks active buff uptime and learns live proc descriptions (such as Black Magic, Anticipation, and Archmage's Mark) the first time they trigger on your character.
+- **Avoidance and mitigation.** Logs outgoing and incoming parries, dodges, misses, blocks, resists, immunes, deflects, and evades without skewing your DPS maths.
 - **Dungeon, raid, and boss personal bests.** Tracks your fastest boss kills and real wall-clock dungeon or raid clear times from first pull to final boss kill. Partial clears and 0-boss zone-outs never overwrite a fuller run's PB.
 
 ## Timeline and comparisons
 
 Click `TL` in the meter header or run `/trashed timeline` to open the full fight graph.
 
-- **Line graph and compact HUD.** Switch between the full smoked-glass timeline (`Lines`) and a 295px compact `HUD` mode. Toggle curve styles (Crisp 2px, Bold 3px, Soft Fill), time granularity, gridlines, and 5 marker lanes (Uptime, Burst, Near-Death, Deaths, and Major CDs) from the `Cfg` popover.
+- **Line graph and compact HUD.** Switch between the full smoked-glass timeline (`Lines`) and a 295px compact `HUD` mode. Toggle curve styles (`2px`, `3px`, `Fill`), time granularity, gridlines, and 5 marker lanes (`Uptime`, `Burst`, `Near-death`, `Death`, and `Major CDs`) from the `Cfg` popover.
 - **Compare similar runs.** Pick any saved pull on the same boss or training dummy from the `Compare` dropdown to overlay a ghost curve at `t = 0`. The header shows your damage, DPS, and melee uptime delta, and hovering the graph gives second-by-second deltas.
 - **Avoided hits filter.** The hit log highlights parries, dodges, misses, and partial blocks or resists. Click the `Avoided` pill on the uptime row to filter straight to missed or mitigated swings.
-- **Click-to-diff Records.** Open the `Records` scope in the compact meter and click any Boss PB or Instance PB row. With two or more matching kills or runs saved, Trashed! opens a side-by-side comparison (`Prev` vs `PB` or `PB` vs `Last`) showing ability DPS, crit, average hit, clear time, and gear or Echo differences.
+- **Click-to-diff Records.** Open the `Records` scope in the compact meter and click any Boss PB or Instance PB row. With two or more matching kills or runs saved, Trashed! opens a side-by-side comparison (`Prev` vs `PB` or `PB` vs `Last`). Boss PBs compare per-ability DPS, crit %, average hit, and hit count; Instance PBs compare clear time, combat time, DPS, gear slots, and Echoes.
 
 ## Layout and multi-window
 
 - **Second window (`+2`).** Click `+2` in the header or run `/trashed win2` to open a second independent meter (defaults to Healing, switchable to Damage, Healing, Taken, Deaths, Utility, or Procs). Window 2 starts unlocked and keeps its own lock state.
 - **Report and copy.** Click `Rep` to post summaries to chat or open a clean copy box for Discord.
 - **Custom menus and numbers.** Reorder metrics and footer stats in `/trashed settings`, and switch number formatting between Short (`1.23M`), Compact (`1.2M`), Full (`1,234,567`), and Exact (`1234567`).
-- **Smoked glass UI.** Built on a clean dark chrome with subtle top catchlight, live meter and line-graph previews in settings, and full color and profile customization.
+- **Smoked glass UI.** Built on a clean dark chrome with subtle top catchlight, live meter and line-graph previews in settings, and full colour and profile customisation.
 
 ## Built for low CPU overhead
 
-Trashed! does no idle `OnUpdate` polling when you are out of combat. Palettes, styles, and buff descriptions are cached once, combat log events fast-return when irrelevant, and heavy timeline math only runs when you actually open the graph.
+Trashed! does no idle `OnUpdate` polling when you are out of combat. Palettes, styles, and buff descriptions are cached once, combat log events fast-return when irrelevant, and heavy timeline maths only runs when you open the graph.
 
 ## Slash commands
 
@@ -57,15 +57,17 @@ Trashed! does no idle `OnUpdate` polling when you are out of combat. Palettes, s
 | `/trashed runs` / `/trashed pulls` / `/trashed bosses` | Jump to run, pull, or boss history |
 | `/trashed world` | Toggle open-world recording |
 | `/trashed solo` / `/trashed pets` / `/trashed compact` | Toggle solo filter, pet splitting, or compact rows |
+| `/trashed raw` | Toggle raw output (include overkill and overheal) |
+| `/trashed damage` / `healing` / `taken` / `buffs` / `procs` | Jump straight to a metric view (`received`, `targets`, `survival`, `utility`, `type` also work) |
 
 ## TrashHub compatibility
 
-If you also use TrashHub, you do not need to install Trashed! separately. TrashHub already bundles the exact same version. If both addons are enabled at the same time, standalone Trashed! detects TrashHub at load time and disables itself cleanly so nothing double-tracks.
+If you also use TrashHub, you do not need to install Trashed! separately. TrashHub already bundles the exact same version. If both addons are enabled at the same time, standalone Trashed! detects TrashHub at load time and disables itself so nothing double-tracks.
 
 ## FAQ
 
 See [docs/FAQ.md](docs/FAQ.md) for common questions, including why Ebonhold proc tooltips populate after your first pull and how wall-clock clear PBs work.
 
-## License
+## Licence
 
 Code is released under the [MIT License](LICENSE). Bundled Noto Sans fonts are licensed under the SIL Open Font License (`Trashed/Media/OFL-NotoSans.txt`).
