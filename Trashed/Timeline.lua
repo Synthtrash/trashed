@@ -1031,9 +1031,9 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
         b.box:Set(p.field, 1, p.outline, 1, hovered and .30 or 0, ns.db.pixelSnap)
     end
 
-    -- Header controls (Row 1: title, compact duration, pull picker, compare picker, Lines/HUD, Live/Frozen, Cfg, ?, Back)
-    ui.title = fn.Text(f, 14, 7, 200, 22, 13, true)
-    ui.duration = fn.Text(st.chart, 218, 7, 46, 22, 13, true)
+    -- Header controls (Row 1: title, compact duration, pull picker, compare picker, Lines/HUD, Live/Frozen, Cfg, ?, X)
+    ui.title = fn.Text(f, 14, 7, 204, 22, 13, true)
+    ui.duration = fn.Text(st.chart, 222, 7, 66, 22, 13, true)
     fn.Expand(ui.duration, "Full encounter duration")
     ui.empty = fn.Text(f, 16, COMPACT/2 - 16, W-32, 32, 13, false, "CENTER")
     -- Graph top edge metadata & compact marker keys
@@ -1162,7 +1162,7 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
         fn.Reset()
     end)
 
-    st.pick = ns.MakeDropdownButton(f, nil, 176, function(b)
+    st.pick = ns.MakeDropdownButton(f, nil, 192, function(b)
         if not f.rec or not f.rec.meter then return end
         local items, pulls = {}, f.rec.meter.pulls
         for i = #pulls, 1, -1 do
@@ -1176,7 +1176,7 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
             f:Draw()
         end)
     end)
-    T.Place(st.pick, f, 268, 7, 176, 22)
+    T.Place(st.pick, f, 294, 7, 192, 22)
     st.pick:SetScript("OnEnter", function(self) fn.StyleDropdown(self, true) end)
     st.pick:SetScript("OnLeave", function(self) fn.StyleDropdown(self, false) end)
 
@@ -1196,7 +1196,7 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
             f:Draw()
         end)
     end)
-    T.Place(st.cmpPick, f, 448, 7, 114, 22)
+    T.Place(st.cmpPick, f, 492, 7, 114, 22)
     st.cmpPick:SetScript("OnEnter", function(self)
         fn.StyleDropdown(self, true)
         if f.cmp and f.cmp.rec and f.cmp.part then
@@ -1235,7 +1235,7 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
 
     for i, label in ipairs(T.CHART_LABELS) do
         local bw = i == 1 and 44 or 40
-        local bx = i == 1 and 568 or 614
+        local bx = i == 1 and 612 or 658
         local b = fn.Button(f, bx, 7, bw, 22, label, function()
             fn.SetCfg("timelineChartMode", i)
         end)
@@ -1270,7 +1270,7 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
         end
     end
 
-    f.freezeBtn = fn.Button(f, 660, 7, 62, 22, "Live", function()
+    f.freezeBtn = fn.Button(f, 704, 7, 62, 22, "Live", function()
         f.manualFrozen = not f.manualFrozen
         f.hoverFrozen = false
         fn.SyncFreeze()
@@ -1401,7 +1401,7 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
         fn.SyncGear()
     end
 
-    st.gearBtn = fn.Button(f, 728, 7, 36, 22, "Cfg", function()
+    st.gearBtn = fn.Button(f, 772, 7, 36, 22, "Cfg", function()
         if not st.gear then fn.BuildGear() end
         if st.gear:IsShown() then st.gear:Hide(); return end
         fn.StyleGear()
@@ -1415,12 +1415,14 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
         st.gear:Show()
     end)
     st.gearBtn.label.size = 10
-    fn.AttachTip(st.gearBtn, "Customize timeline glass, modes, curves, and lanes")
+    fn.AttachTip(st.gearBtn, "Customise timeline glass, modes, curves, and lanes")
 
-    st.help = fn.Button(f, 770, 7, 26, 22, "?", function() end)
+    st.help = fn.Button(f, 814, 7, 26, 22, "?", function() end)
     fn.AttachTip(st.help, helpLines)
 
-    fn.Button(f, 802, 7, 68, 22, "Back", function() f:Hide() end)
+    st.closeBtn = fn.Button(f, 846, 7, 24, 22, "X", function() f:Hide() end)
+    st.closeBtn.label.size = 11
+    fn.AttachTip(st.closeBtn, "Close timeline")
 
     for i, name in ipairs(titles) do
         local b = fn.Button(st.chart, 14 + (i-1)*215, 42, 211, 38, name, function()
@@ -2707,6 +2709,12 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
             st.gearBtn.fillColor = palette.chrome
             fn.ButtonBorder(st.gearBtn, false)
             T.Paint(st.gearBtn.label, "Cfg", palette.ink)
+            st.closeBtn.fillColor = {.28, .08, .09}
+            st.closeBtn.borderColor = palette.danger
+            st.closeBtn.restAlpha = .35
+            st.closeBtn.hoverAlpha = .85
+            fn.ButtonBorder(st.closeBtn, false)
+            T.Paint(st.closeBtn.label, "X", palette.danger)
             fn.UpdateFreezeBtn()
             if st.gear then fn.StyleGear() end
             local mcols = T.MarkerColors(palette)
