@@ -145,6 +145,8 @@ def run_check() -> tuple[str, list[str]]:
             ["luac5.1", "-l", "-p", str(lua_file)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         if proc.returncode != 0:
@@ -174,6 +176,8 @@ def run_check() -> tuple[str, list[str]]:
             ["luajit", "-bl", str(lua_file)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         if jit.returncode != 0:
