@@ -24,7 +24,7 @@ local meterViews = {}
 for i, option in ipairs(menu) do meterViews[i], option.value = option.label, i end
 local soloFilters = {"All", "Echo", "Affix", "Native", "Other"}
 local meterColumns = {"Automatic", "Total + rate", "Total + share", "Rate + share", "Total only", "Rate only", "Share only"}
-local meterWidth = Range("meterWidth", "Meter width", 324, 292, 600)
+local meterWidth = Range("meterWidth", "Meter width", 324, 180, 600)
 local meterRows = Range("meterRows", "Meter rows", 6, 1, 20)
 
 local defaultViews = {unpack(meterViews)}
@@ -115,10 +115,12 @@ local groups = {
         Range("meterY", "Meter Y", -190, -900, 900),
         Hidden(Range("meter2X", "Second meter X", 398, -1200, 1200)),
         Hidden(Range("meter2Y", "Second meter Y", -380, -900, 900)),
-        Hidden(Range("meter2W", "Second meter width", 324, 292, 600)),
+        Hidden(Range("meter2W", "Second meter width", 324, 180, 600)),
         Hidden(Range("meter2Rows", "Second meter rows", 5, 1, 20)),
         Hidden(Check("meter2Locked", "Lock second meter window", false)),
         Hidden(Check("meter2ClickThrough", "Click-through second meter window", false)),
+        Hidden(Check("meter2Custom", "Window 2 custom position/size", false)),
+        Hidden(TextOpt("meter2Dock", "Window 2 dock offset", "")),
         Hidden(Range("timelineOpacity", "Timeline glass opacity", 90, 55, 95)),
         Hidden(Range("timelineChartMode", "Timeline chart mode", 1, 1, 2)),
         Hidden(Range("timelineBottomMode", "Timeline bottom mode", 1, 1, 2)),
@@ -132,6 +134,7 @@ local groups = {
         Hidden(Check("timelineLaneNearDeath", "Show near-death lane", true)),
         Hidden(Check("timelineLaneDeath", "Show death lane", true)),
         Hidden(Check("timelineLaneCDs", "Show major CDs lane", true)),
+        Hidden(TextOpt("timelineCols", "Timeline report columns", "2,3,4,5,6,7,8")),
     }},
     {label = "Layout", visual = true, controls = {
         meterWidth, meterRows,
@@ -139,6 +142,8 @@ local groups = {
         Range("meterRowGap", "Gap between rows", 0, 0, 6),
         Choice("meterColumns", "Player and ability columns", 1, meterColumns),
         Check("meterHeader", "Show meter header", true),
+        Choice("meterHeaderStyle", "Header controls", 1, {"Icons", "Text (auto-slim)"}),
+        Check("meterSyncDockSize", "Resize docked windows together", true),
         Check("meterHeadings", "Show section headings", true),
         Check("meterContext", "Show context information", true),
         Check("meterRanks", "Show row numbers", false),
