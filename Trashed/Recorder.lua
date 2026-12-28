@@ -2516,6 +2516,8 @@ local config, active, lastSnap = nil, false, nil
             or subEvent == "RANGE_DAMAGE" or subEvent == "DAMAGE_SHIELD" or subEvent == "DAMAGE_SPLIT" then
             dmgAmt = tonumber(a12) or 0
         end
+        -- Recover signed 32-bit integer wraparound if a single hit exceeds 2,147,483,647.
+        if dmgAmt and dmgAmt < 0 then dmgAmt = dmgAmt + 4294967296 end
         if not activeLogSession then
             -- The opening hit can arrive before PLAYER_REGEN_DISABLED. Ignore bystanders.
             if not dmgAmt or dmgAmt <= 0 then return end
@@ -2530,6 +2532,7 @@ local config, active, lastSnap = nil, false, nil
         local healing = subEvent == "SPELL_HEAL" or subEvent == "SPELL_PERIODIC_HEAL"
         local environmental = subEvent == "ENVIRONMENTAL_DAMAGE"
         local amount = dmgAmt or (healing and tonumber(a12)) or (environmental and tonumber(a10))
+        if amount and amount < 0 then amount = amount + 4294967296 end
         if amount and rec.kind == "trial" and rec.phase ~= TRIAL_PHASE_RUNNING and not runtime.cutoffReached then return end
 
         local summon = subEvent == "SPELL_SUMMON" or subEvent == "SPELL_CREATE"
