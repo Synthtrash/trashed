@@ -84,7 +84,7 @@ end
 function Ebonhold.FormatComma(n)
     if type(n) ~= "number" then return "--" end
     local neg = n < 0
-    local s = tostring(math.floor(math.abs(n) + 0.5))
+    local s = string.format("%.0f", math.floor(math.abs(n) + 0.5))
     local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
     return neg and ("-" .. out) or out
 end

@@ -35,6 +35,10 @@ ALLOWED_GLOBAL_PREFIXES = (
 
 REQUIRED_MEDIA = (
     "Media/MeterCog.tga",
+    "Media/IconMetric.tga",
+    "Media/IconScope.tga",
+    "Media/IconReport.tga",
+    "Media/IconLock.tga",
     "Media/Trace.tga",
     "Media/NotoSans-Regular.ttf",
     "Media/NotoSans-Bold.ttf",

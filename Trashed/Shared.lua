@@ -203,20 +203,22 @@ end
 function ns.FormatShort(value)
     if type(value) ~= "number" then return "" end
     local abs = math.abs(value)
-    if abs >= 1000000 then
+    if abs >= 1e12 then
+        return ("%.2fT"):format(value / 1e12)
+    elseif abs >= 1e9 then
+        return ("%.2fB"):format(value / 1e9)
+    elseif abs >= 1000000 then
         return ("%.1fM"):format(value / 1000000)
-    elseif abs >= 10000 then
-        return ("%.1fk"):format(value / 1000)
     elseif abs >= 1000 then
         return ("%.1fk"):format(value / 1000)
     end
-    return ("%d"):format(math.floor(value + 0.5))
+    return ("%.0f"):format(math.floor(value + (value >= 0 and 0.5 or -0.5)))
 end
 
 function ns.FormatComma(value)
     if type(value) ~= "number" then return "0" end
     local sign = value < 0 and "-" or ""
-    local s = ("%d"):format(math.floor(math.abs(value) + 0.5))
+    local s = ("%.0f"):format(math.floor(math.abs(value) + 0.5))
     return sign .. s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
 end
 
@@ -226,14 +228,16 @@ function ns.FormatNumber(value, mode)
     if type(value) ~= "number" then return "0" end
     mode = mode or 1
     if mode == 3 then return ns.FormatComma(value) end
-    if mode == 4 then return ("%d"):format(math.floor(value + (value >= 0 and 0.5 or -0.5))) end
+    if mode == 4 then return ("%.0f"):format(math.floor(value + (value >= 0 and 0.5 or -0.5))) end
     local abs = math.abs(value)
     if mode == 2 then
+        if abs >= 1e12 then return ("%.1fT"):format(value / 1e12) end
         if abs >= 1e9 then return ("%.1fB"):format(value / 1e9) end
         if abs >= 1e6 then return ("%.1fM"):format(value / 1e6) end
         if abs >= 1e3 then return ("%.0fk"):format(value / 1e3) end
-        return ("%d"):format(math.floor(value + (value >= 0 and 0.5 or -0.5)))
+        return ("%.0f"):format(math.floor(value + (value >= 0 and 0.5 or -0.5)))
     end
+    if abs >= 1e12 then return ("%.2fT"):format(value / 1e12) end
     if abs >= 1e9 then return ("%.2fB"):format(value / 1e9) end
     if abs >= 1e6 then return ("%.2fM"):format(value / 1e6) end
     return ns.FormatShort(value)

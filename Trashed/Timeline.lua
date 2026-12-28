@@ -26,19 +26,26 @@ local dimensions = {"source", "target", "id"}
 local rates = {"DPS", "DTPS", "HPS", "HPS"}
 local colors = {{.35,.83,1}, {1,.70,.28}, {.44,.91,.53}, {1,.48,.65}, {.76,.60,1}}
 local columns = {
-    {"name", 240}, {"total", 122, "Amount"}, {"share", 72, "Share"}, {"rate", 92},
-    {"hits", 65, "Hits"}, {"crit", 75, "Crit %"}, {"avg", 94, "Avg hit"}, {"peak", 96, "Max hit"},
+    {"name", 240}, {"total", 104, "Amount"}, {"share", 66, "Share"}, {"rate", 86},
+    {"hits", 58, "Hits"}, {"crit", 68, "Crit %"}, {"avg", 86, "Avg hit"}, {"peak", 88, "Max hit"},
+    {"miss", 52, "Miss"}, {"parry", 54, "Parry"}, {"dodge", 58, "Dodge"},
+    {"block", 56, "Block"}, {"resist", 58, "Resist"},
+}
+local colShort = {
+    [2] = "Amount", [3] = "Share", [4] = "DPS", [5] = "Hits",
+    [6] = "Crit %", [7] = "Avg", [8] = "Max", [9] = "Miss",
+    [10] = "Parry", [11] = "Dodge", [12] = "Block", [13] = "Resist",
 }
 local logFields = {
     {"Time", 70}, {"Ability", 163}, {"Source", 83}, {"Target", 159},
     {"Result", 67}, {"Proc", 120}, {"Raw", 96}, {"Effective", 98},
 }
 local markerLegend = {
-    {label = "Uptime", x = 14, w = 40, key = "timelineLaneUptime", tip = "Melee uptime estimated from your swings, including misses."},
-    {label = "Burst", x = 70, w = 32, key = "timelineLaneBurst", tip = "Burst cooldown and trinket windows."},
-    {label = "Near-death", x = 118, w = 58, key = "timelineLaneNearDeath", tip = "Near-death health drops recorded during the encounter."},
-    {label = "Death", x = 192, w = 34, key = "timelineLaneDeath", tip = "Death events recorded during the encounter."},
-    {label = "Major CDs", x = 242, w = 56, key = "timelineLaneCDs", tip = "Major player cooldown windows detected from active buffs."},
+    {label = "Uptime", x = 14, w = 46, key = "timelineLaneUptime", tip = "Melee uptime estimated from your swings, including misses."},
+    {label = "Burst", x = 74, w = 36, key = "timelineLaneBurst", tip = "Burst cooldown and trinket windows."},
+    {label = "Near-death", x = 124, w = 66, key = "timelineLaneNearDeath", tip = "Near-death health drops recorded during the encounter."},
+    {label = "Death", x = 204, w = 38, key = "timelineLaneDeath", tip = "Death events recorded during the encounter."},
+    {label = "Major CDs", x = 256, w = 64, key = "timelineLaneCDs", tip = "Major player cooldown windows detected from active buffs."},
 }
 local helpLines = {
     "Timeline controls",
@@ -112,6 +119,56 @@ end
 
 function T.LaneOn(cfg, key)
     return (cfg or T.Cfg())[key] ~= false
+end
+
+function T.ActiveCols(cfg)
+    local raw = (cfg or T.Cfg()).timelineCols
+    local list, on = {1}, {}
+    if type(raw) == "string" and raw ~= "" then
+        for tok in raw:gmatch("%d+") do
+            local idx = tonumber(tok)
+            if idx and idx >= 2 and idx <= #columns and not on[idx] then
+                on[idx] = true
+                list[#list + 1] = idx
+            end
+        end
+    end
+    if #list == 1 then
+        for i = 2, 8 do list[#list + 1] = i; on[i] = true end
+    end
+    return list, on
+end
+
+function T.ToggleCol(cfg, idx)
+    local list, on = T.ActiveCols(cfg)
+    if on[idx] then
+        if #list <= 2 then return end
+        local parts = {}
+        for k = 2, #list do
+            if list[k] ~= idx then parts[#parts + 1] = tostring(list[k]) end
+        end
+        return table.concat(parts, ",")
+    end
+    local parts = {}
+    for k = 2, #list do parts[#parts + 1] = tostring(list[k]) end
+    parts[#parts + 1] = tostring(idx)
+    return table.concat(parts, ",")
+end
+
+function T.MoveCol(cfg, idx, dir)
+    local list, on = T.ActiveCols(cfg)
+    if not on[idx] then return end
+    local pos
+    for k = 2, #list do
+        if list[k] == idx then pos = k; break end
+    end
+    if not pos then return end
+    local target = pos + (dir or -1)
+    if target < 2 or target > #list then return end
+    list[pos], list[target] = list[target], list[pos]
+    local parts = {}
+    for k = 2, #list do parts[#parts + 1] = tostring(list[k]) end
+    return table.concat(parts, ",")
 end
 
 function T.MajorCDList(label, cache)
@@ -646,22 +703,37 @@ function T.Breakdown(f)
     local rows, map, field = {}, {}, dimensions[f.section]
     local metric = f.raw and "raw" or "effective"
     for _, e in ipairs(f.logEntries) do
-        if not e.miss then
-            local key, amount = e[field] or "Unknown", e[metric]
-            local r = map[key]
-            if not r then
-                r = {key = key, name = f.names[f.section][key], total = 0, hits = 0, crits = 0, peak = 0, excess = 0}
-                map[key], rows[#rows+1] = r, r
-            end
+        local key = e[field] or "Unknown"
+        local r = map[key]
+        if not r then
+            r = {
+                key = key, name = f.names[f.section][key],
+                total = 0, hits = 0, crits = 0, peak = 0, excess = 0,
+                miss = 0, parry = 0, dodge = 0, block = 0, resist = 0,
+            }
+            map[key], rows[#rows+1] = r, r
+        end
+        if e.miss then
+            local u = tostring(e.miss):upper()
+            if u == "MISS" then r.miss = r.miss + 1
+            elseif u == "PARRY" then r.parry = r.parry + 1
+            elseif u == "DODGE" then r.dodge = r.dodge + 1
+            elseif u == "BLOCK" then r.block = r.block + 1
+            elseif u == "RESIST" then r.resist = r.resist + 1 end
+        else
+            local amount = e[metric]
             r.total, r.hits, r.peak = r.total + amount, r.hits + 1, max(r.peak, amount)
             r.excess = r.excess + e.raw - e.effective
             if e.crit then r.crits = r.crits + 1 end
+            if (e.blocked or 0) > 0 then r.block = r.block + 1 end
+            if (e.resisted or 0) > 0 then r.resist = r.resist + 1 end
         end
     end
     for _, r in ipairs(rows) do
         r.share = f.total > 0 and r.total * 100 / f.total or 0
         r.rate = f.seconds and r.total / f.seconds or 0
-        r.crit, r.avg = 100 * r.crits / r.hits, r.total / r.hits
+        r.crit = r.hits > 0 and (100 * r.crits / r.hits) or 0
+        r.avg = r.hits > 0 and (r.total / r.hits) or 0
     end
     f.report = rows
 end
@@ -1037,7 +1109,7 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
     fn.Expand(ui.duration, "Full encounter duration")
     ui.empty = fn.Text(f, 16, COMPACT/2 - 16, W-32, 32, 13, false, "CENTER")
     -- Graph top edge metadata & compact marker keys
-    ui.mode = fn.Text(st.chart, 318, 113, 172, 16, 10)
+    ui.mode = fn.Text(st.chart, 334, 113, 158, 16, 10)
     ui.range = fn.Text(st.chart, 494, 113, 140, 16, 10, true, "RIGHT")
     ui.peakLabel = fn.Text(st.chart, 640, 113, 108, 16, 11, true, "RIGHT")
     ui.uptime = fn.Text(st.chart, 14, 334, W-28, 16, 10)
@@ -1308,16 +1380,20 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
         fn.Active(g.autoFreezeBtn, cfg.timelineAutoFreeze == true, p, p.field)
         fn.Active(g.abbrevBtn, cfg.timelineAbbreviate ~= false, p, p.field)
         fn.Active(g.gridBtn, cfg.timelineGridlines ~= false, p, p.field)
+        local _, colOn = T.ActiveCols(cfg)
+        for idx, b in pairs(g.colBtns) do
+            fn.Active(b, colOn[idx] == true, p, p.field)
+        end
     end
 
     function fn.BuildGear()
         local gear = CreateFrame("Frame", "TrashedTimelineGear", UIParent)
         gear:Hide(); gear:SetFrameStrata("FULLSCREEN_DIALOG"); gear:SetFrameLevel(50); gear:SetToplevel(true)
-        gear:SetWidth(248); gear:SetHeight(356); gear:SetClampedToScreen(true); gear:EnableMouse(true)
+        gear:SetWidth(248); gear:SetHeight(448); gear:SetClampedToScreen(true); gear:EnableMouse(true)
         gear.box = ns.MakeBox(gear)
         gear:SetScript("OnMouseUp", function(self, btn) if btn == "RightButton" then self:Hide() end end)
         tinsert(UISpecialFrames, gear:GetName())
-        local g = {texts = {}, buttons = {}, chartBtns = {}, bottomBtns = {}, curveBtns = {}, granBtns = {}, laneBtns = {}}
+        local g = {texts = {}, buttons = {}, chartBtns = {}, bottomBtns = {}, curveBtns = {}, granBtns = {}, laneBtns = {}, colBtns = {}}
         local function gText(x, y, w, h, size, bold, align, txt)
             local l = fn.Text(gear, x, y, w, h, size, bold, align)
             if f.face then l:SetFont(bold and f.bold or f.face, size, f.flags); ns.SetShadow(l) end
@@ -1380,6 +1456,40 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
         g.gridBtn = gBtn(12, 331, 224, 19, "Show gridlines", function()
             fn.SetCfg("timelineGridlines", not (T.Cfg().timelineGridlines ~= false))
         end, "Toggle horizontal and vertical plot gridlines")
+
+        gText(12, 357, 160, 14, 10, true, "LEFT", "Table Columns")
+        g.resetCols = gBtn(186, 355, 50, 16, "Reset", function()
+            f.appliedCols = nil
+            fn.SetCfg("timelineCols", "2,3,4,5,6,7,8")
+        end, "Reset table columns and order to default", true)
+        for n = 0, 11 do
+            local idx = n + 2
+            local colX = 12 + (n % 4) * 57
+            local colY = 374 + floor(n / 4) * 23
+            local b = gBtn(colX, colY, 53, 20, colShort[idx], function(_, btn)
+                local nextVal
+                if btn == "RightButton" then
+                    nextVal = T.MoveCol(T.Cfg(), idx, (IsShiftKeyDown and IsShiftKeyDown()) and 1 or -1)
+                else
+                    nextVal = T.ToggleCol(T.Cfg(), idx)
+                end
+                if nextVal then
+                    f.appliedCols = nil
+                    fn.SetCfg("timelineCols", nextVal)
+                end
+            end, function()
+                local list, on = T.ActiveCols()
+                local title = (columns[idx][3] or "DPS") .. " column"
+                if on[idx] then
+                    local pos = 1
+                    for k = 2, #list do if list[k] == idx then pos = k - 1; break end end
+                    return {title, fmt("Position #%d of %d", pos, #list - 1), "Left-click to hide · Right-click to move left · Shift+Right-click to move right"}
+                end
+                return {title, "Hidden · Left-click to show"}
+            end)
+            if b.RegisterForClicks then b:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
+            g.colBtns[idx] = b
+        end
 
         st.gear, st.gearUI = gear, g
     end
@@ -1699,7 +1809,15 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
         fn.PaintReport()
     end
 
-    function fn.SortBy(b)
+    function fn.SortBy(b, btn)
+        if btn == "RightButton" and b.index and b.index >= 2 then
+            local nextVal = T.MoveCol(T.Cfg(), b.index, (IsShiftKeyDown and IsShiftKeyDown()) and 1 or -1)
+            if nextVal then
+                f.appliedCols = nil
+                fn.SetCfg("timelineCols", nextVal)
+            end
+            return
+        end
         if f.sort == b.index then f.ascending = not f.ascending
         else f.sort, f.ascending = b.index, b.index == 1 end
         f.reportOffset = 0
@@ -1746,9 +1864,10 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
         for i, col in ipairs(columns) do
             local b = fn.Button(st.report, x, 0, col[2], 20, "", fn.SortBy)
             b.index = i
+            if i >= 2 and b.RegisterForClicks then b:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
             T.Place(b.label, b, 5, 0, col[2]-10, 20)
             b.label:SetJustifyH(i == 1 and "LEFT" or "RIGHT")
-            fn.AttachTip(b, "Click to sort")
+            fn.AttachTip(b, i >= 2 and "Click to sort · Right-click to move left · Shift+Right-click to move right" or "Click to sort")
             st.reportHeaders[i], x = b, x + col[2]
         end
         for i = 1, 6 do
@@ -1789,7 +1908,7 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
             if f.sort == i then label = label .. (f.ascending and " ^" or " v") end
             T.Paint(b.label, label, f.sort == i and p.accent or p.ink)
         end
-        local barW = split and T.SPLIT_REPORT_COLS[1][2] or columns[1][2]
+        local barW = split and T.SPLIT_REPORT_COLS[1][2] or (f.nameColW or columns[1][2])
         local isTotal = f.combined
         for i, row in ipairs(st.reportRows) do
             local r = f.report[i+f.reportOffset]
@@ -1802,6 +1921,11 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
                 T.Paint(c[4], f.seconds and fn.FmtNum(r.rate) or "-", p.ink)
                 T.Paint(c[5], Comma(r.hits), p.ink); T.Paint(c[6], fmt("%.1f%%", r.crit), p.ink)
                 T.Paint(c[7], fn.FmtNum(r.avg), p.ink); T.Paint(c[8], fn.FmtNum(r.peak), p.ink)
+                T.Paint(c[9], r.miss > 0 and Comma(r.miss) or "-", r.miss > 0 and p.danger or p.muted)
+                T.Paint(c[10], r.parry > 0 and Comma(r.parry) or "-", r.parry > 0 and p.danger or p.muted)
+                T.Paint(c[11], r.dodge > 0 and Comma(r.dodge) or "-", r.dodge > 0 and p.danger or p.muted)
+                T.Paint(c[12], r.block > 0 and Comma(r.block) or "-", r.block > 0 and p.warn or p.muted)
+                T.Paint(c[13], r.resist > 0 and Comma(r.resist) or "-", r.resist > 0 and p.warn or p.muted)
                 if r.share > 0 then
                     T.Place(row.bar, row, 0, 1, barW*r.share/100, 18)
                     row.bar:SetTexture(color[1], color[2], color[3], .2); row.bar:Show()
@@ -1809,10 +1933,6 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
                 row.stripe:SetTexture(unpack(p.accent)); row:Show()
                 if GameTooltip:IsOwned(row) and GameTooltip:IsShown() then fn.RowTip(row) end
             else row:Hide() end
-        end
-        if not split then
-            local status = n > 0 and fmt("%d-%d of %d", f.reportOffset+1, min(n, f.reportOffset+#st.reportRows), n) or "No hits"
-            T.Paint(ui.counter, status, p.muted)
         end
         T.Paint(ui.noRows, n == 0 and "No matching hits in this range" or "", p.muted)
         fn.FocusReport(f.logEntries[f.selected])
@@ -2317,8 +2437,9 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
     end
 
     function fn.LayoutBottom(split)
-        if f.appliedSplit == split then return end
-        f.appliedSplit = split
+        local colKey = split and "split" or (T.Cfg().timelineCols or "2,3,4,5,6,7,8")
+        if f.appliedSplit == split and f.appliedCols == colKey then return end
+        f.appliedSplit, f.appliedCols = split, colKey
         local pixel = f.pixel or 1
         if split then
             T.Place(st.report, st.chart, 14, 410, 420, 140)
@@ -2360,23 +2481,40 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
                 end
             end
         else
-            T.Place(st.report, st.chart, 14, 410, W-28, 140)
-            T.Place(st.log, st.chart, 14, 410, W-28, 140)
-            ui.noRows:SetWidth(W-28); ui.noEvents:SetWidth(W-28)
-            local rx = 0
-            for j, col in ipairs(columns) do
-                local hdr = st.reportHeaders[j]
-                T.Place(hdr, st.report, rx, 0, col[2], 20)
-                T.Place(hdr.label, hdr, 5, 0, col[2]-10, 20)
-                hdr:Show(); rx = rx + col[2]
+            local totalW = W - 28
+            T.Place(st.report, st.chart, 14, 410, totalW, 140)
+            T.Place(st.log, st.chart, 14, 410, totalW, 140)
+            ui.noRows:SetWidth(totalW); ui.noEvents:SetWidth(totalW)
+            local activeList, activeMap = T.ActiveCols()
+            if f.sort ~= 1 and not activeMap[f.sort] then f.sort = activeList[2] or 1 end
+            local rightSum = 0
+            for k = 2, #activeList do rightSum = rightSum + columns[activeList[k]][2] end
+            local minName = 150
+            local scale = rightSum > (totalW - minName) and ((totalW - minName) / rightSum) or 1
+            local rShow, usedRight = {}, 0
+            for k = #activeList, 2, -1 do
+                local idx = activeList[k]
+                local cw = max(38, floor(columns[idx][2] * scale + .5))
+                usedRight = usedRight + cw
+                rShow[idx] = {totalW - usedRight, cw}
+            end
+            local nameW = max(110, totalW - usedRight)
+            f.nameColW = nameW
+            rShow[1] = {0, nameW}
+            for j, hdr in ipairs(st.reportHeaders) do
+                local s = rShow[j]
+                if s then
+                    T.Place(hdr, st.report, s[1], 0, s[2], 20)
+                    T.Place(hdr.label, hdr, 5, 0, max(8, s[2]-10), 20)
+                    hdr:Show()
+                else hdr:Hide() end
             end
             for i, row in ipairs(st.reportRows) do
                 local y = floor(i*20/pixel+.5)*pixel
-                T.Place(row, st.report, 0, y, W-28, 20)
-                rx = 0
-                for j, col in ipairs(columns) do
-                    T.Place(row.cells[j], row, rx+5, 0, col[2]-10, 20)
-                    row.cells[j]:Show(); rx = rx + col[2]
+                T.Place(row, st.report, 0, y, totalW, 20)
+                for j, cell in ipairs(row.cells) do
+                    local s = rShow[j]
+                    if s then T.Place(cell, row, s[1]+5, 0, max(8, s[2]-10), 20); cell:Show() else cell:Hide() end
                 end
             end
             local lx = 0
@@ -2386,7 +2524,7 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
             end
             for i, row in ipairs(st.logRows) do
                 local y = floor(i*20/pixel+.5)*pixel
-                T.Place(row, st.log, 0, y, W-28, 20)
+                T.Place(row, st.log, 0, y, totalW, 20)
                 lx = 0
                 for j, fld in ipairs(logFields) do
                     T.Place(row.cells[j], row, lx+5, 0, fld[2]-10, 20)
@@ -2504,8 +2642,13 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
             st.avoidBtn:Hide()
             ui.uptime:SetWidth(W-28)
         end
-        st.prevCycle:Show(); st.nextCycle:Show(); ui.headline:Show()
         local tableMode = f.exact and f.section ~= 4 and bm == 1
+        if tableMode then
+            ui.counter:Hide(); st.prevCycle:Hide(); st.nextCycle:Hide()
+        else
+            ui.counter:Show(); st.prevCycle:Show(); st.nextCycle:Show()
+        end
+        ui.headline:Show()
         if f.exact and (split or not tableMode) then st.toggle:Show()
         else
             st.toggle:Hide()

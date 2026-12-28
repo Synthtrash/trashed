@@ -1700,6 +1700,129 @@ function W.Position(w)
     end
 end
 
+function U.ShortTime(sec)
+    if not sec or sec <= 0 then return nil end
+    if sec >= 3600 then
+        local h = math.floor(sec / 3600)
+        local m = math.floor((sec % 3600) / 60)
+        return fmt("%d:%02d:%02d", h, m, math.floor(sec % 60))
+    elseif sec >= 60 then
+        return fmt("%d:%02d", math.floor(sec / 60), math.floor(sec % 60))
+    elseif sec >= 10 then
+        return fmt("%.1fs", sec)
+    end
+    return fmt("%.2fs", sec)
+end
+
+function U.ParseDock(cfg)
+    local s = cfg and cfg.meter2Dock
+    if type(s) ~= "string" or s == "" then return nil end
+    local side, dx, dy = s:match("^(%a+):([%-]?%d+),([%-]?%d+)$")
+    dx, dy = tonumber(dx), tonumber(dy)
+    if side and dx and dy then return side, dx, dy end
+    return nil
+end
+
+function U.SaveDock(cfg, side)
+    if not cfg then return end
+    if not side then cfg.meter2Dock = ""; return end
+    local dx = math.floor((cfg.meter2X or 0) - (cfg.meterX or 0) + .5)
+    local dy = math.floor((cfg.meter2Y or 0) - (cfg.meterY or 0) + .5)
+    cfg.meter2Dock = side .. ":" .. dx .. "," .. dy
+end
+
+function U.SnapToSibling(w, x, y, fw, fh)
+    local other = w.id == 1 and S.win2 or S.win1
+    if not other or not other.frame or not other.frame:IsShown() then return x, y end
+    if IsShiftKeyDown and IsShiftKeyDown() then return x, y end
+    local of = other.frame
+    local ox, oy = of:GetCenter()
+    if not ox or not oy then return x, y end
+    local ow, oh = of:GetWidth(), of:GetHeight()
+    local SNAP, GAP = 14, 2
+    local L, R, T, B = x - fw / 2, x + fw / 2, y + fh / 2, y - fh / 2
+    local oL, oR, oT, oB = ox - ow / 2, ox + ow / 2, oy + oh / 2, oy - oh / 2
+    local side
+    if T >= oB - SNAP and B <= oT + SNAP then
+        if math.abs(L - (oR + GAP)) <= SNAP then x, side = oR + GAP + fw / 2, "right"
+        elseif math.abs(R - (oL - GAP)) <= SNAP then x, side = oL - GAP - fw / 2, "left" end
+        if side then
+            if math.abs(T - oT) <= SNAP then y = oT - fh / 2
+            elseif math.abs(B - oB) <= SNAP then y = oB + fh / 2 end
+        end
+    end
+    if not side and R >= oL - SNAP and L <= oR + SNAP then
+        if math.abs(T - (oB - GAP)) <= SNAP then y, side = oB - GAP - fh / 2, "bottom"
+        elseif math.abs(B - (oT + GAP)) <= SNAP then y, side = oT + GAP + fh / 2, "top" end
+        if side then
+            if math.abs(L - oL) <= SNAP then x = oL + fw / 2
+            elseif math.abs(R - oR) <= SNAP then x = oR - fw / 2 end
+        end
+    end
+    return x, y, side, of
+end
+
+function U.ShowSnapGuide(target, side)
+    if not target or not side then
+        if S.snapGuide then S.snapGuide:Hide() end
+        return
+    end
+    local g = S.snapGuide
+    if not g then
+        g = CreateFrame("Frame", nil, UIParent)
+        g:SetFrameStrata("TOOLTIP")
+        g.tex = g:CreateTexture(nil, "OVERLAY")
+        g.tex:SetAllPoints(g)
+        S.snapGuide = g
+    end
+    local a = (S.palette and S.palette.accent) or {.90, .90, .19}
+    g.tex:SetTexture(a[1], a[2], a[3], .9)
+    g:ClearAllPoints()
+    if side == "right" then
+        g:SetPoint("TOPLEFT", target, "TOPRIGHT", 0, 0)
+        g:SetPoint("BOTTOMLEFT", target, "BOTTOMRIGHT", 0, 0)
+        g:SetWidth(2)
+    elseif side == "left" then
+        g:SetPoint("TOPRIGHT", target, "TOPLEFT", 0, 0)
+        g:SetPoint("BOTTOMRIGHT", target, "BOTTOMLEFT", 0, 0)
+        g:SetWidth(2)
+    elseif side == "top" then
+        g:SetPoint("BOTTOMLEFT", target, "TOPLEFT", 0, 0)
+        g:SetPoint("BOTTOMRIGHT", target, "TOPRIGHT", 0, 0)
+        g:SetHeight(2)
+    else
+        g:SetPoint("TOPLEFT", target, "BOTTOMLEFT", 0, 0)
+        g:SetPoint("TOPRIGHT", target, "BOTTOMRIGHT", 0, 0)
+        g:SetHeight(2)
+    end
+    g:Show()
+end
+
+function U.AnchorDocked(target, anchor, side)
+    target:ClearAllPoints()
+    if side == "right" then target:SetPoint("TOPLEFT", anchor, "TOPRIGHT", 2, 0)
+    elseif side == "left" then target:SetPoint("TOPRIGHT", anchor, "TOPLEFT", -2, 0)
+    elseif side == "bottom" then target:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -2)
+    else target:SetPoint("BOTTOMLEFT", anchor, "TOPLEFT", 0, 2) end
+end
+
+function U.WinWidth(w, cfg)
+    return w.sizingW or (w.id == 1 and cfg.meterWidth or (cfg.meter2W or 324))
+end
+
+function U.WinRows(w, cfg)
+    return w.sizingRows or (w.id == 1 and cfg.meterRows or (cfg.meter2Rows or 5))
+end
+
+function U.AttachIcon(b, file, sz)
+    local ic = b:CreateTexture(nil, "ARTWORK")
+    ic:SetTexture(ns.TrashedMedia .. file)
+    ic:SetPoint("CENTER")
+    ic:SetWidth(sz or 14); ic:SetHeight(sz or 14)
+    ic:Hide()
+    b.icon = ic
+end
+
 function W.CreateWindow(id)
     local w = {
         id = id,
@@ -1738,6 +1861,10 @@ function W.CreateWindow(id)
         ns.ClosePicker(self)
         if id == 1 and S.timeline then S.timeline:Hide() end
         if S.hover and S.hover.win == w then U.Leave(S.hover) end
+        w.sizing, w.sizingW, w.sizingRows, w.syncSizing = nil, nil, nil, nil
+        self:SetScript("OnSizeChanged", nil)
+        if f.drag then f.drag:SetScript("OnUpdate", nil) end
+        U.ShowSnapGuide()
         w.animating = nil
         for _, b in ipairs(w.rows) do b.goal = nil end
         if id == 1 then self:SetScript("OnUpdate", nil) end
@@ -1750,32 +1877,142 @@ function W.CreateWindow(id)
     f.grip.pip:SetWidth(4); f.grip.pip:SetHeight(4)
     f.grip.pip:SetTexture(1, 1, 1, .45)
     f.grip.pip:Hide()
+    local function OnSizing(_, sw, sh)
+        if not w.sizing or not S.cfg then return end
+        local newW = ns.Normalize(HUD.meterWidth, sw)
+        local newRows = ns.Normalize(HUD.meterRows, (sh - w.trim) / w.step)
+        if newW == w.sizingW and newRows == w.sizingRows then return end
+        w.sizingW, w.sizingRows = newW, newRows
+        W.Layout(w)
+        W.Render(w)
+        local other = id == 1 and S.win2 or S.win1
+        local dSide = S.cfg.meterSyncDockSize ~= false and U.ParseDock(S.cfg) or nil
+        if dSide and other and other.frame and other.frame:IsShown() then
+            other.syncSizing = true
+            other.sizingW, other.sizingRows = newW, newRows
+            W.Layout(other)
+            local attachSide = id == 1 and dSide
+                or (dSide == "right" and "left" or dSide == "left" and "right" or dSide == "top" and "bottom" or "top")
+            U.AnchorDocked(other.frame, f, attachSide)
+            W.Render(other)
+        end
+    end
+    local function OnDragGuide()
+        if not f.drag.moving then
+            f.drag:SetScript("OnUpdate", nil)
+            U.ShowSnapGuide()
+            return
+        end
+        local x, y = f:GetCenter()
+        if not x or not y then U.ShowSnapGuide(); return end
+        if id == 1 and S.win2 and S.win2.frame and S.win2.frame:IsShown() then
+            local dSide, dx, dy = U.ParseDock(S.cfg)
+            if dSide then
+                local cx, cy = UIParent:GetCenter()
+                S.win2.frame:ClearAllPoints()
+                S.win2.frame:SetPoint("CENTER", UIParent, "CENTER", x - cx + dx, y - cy + dy)
+                U.ShowSnapGuide()
+                return
+            end
+        end
+        local _, _, side, target = U.SnapToSibling(w, x, y, f:GetWidth(), f:GetHeight())
+        U.ShowSnapGuide(target, side)
+    end
     local function Start(self)
         local cfg = S.cfg
         if not cfg or U.IsLocked(w, cfg) or U.IsClickThrough(w, cfg) or InCombatLockdown() then return end
         self.moving = true
-        if self == f.grip then f:StartSizing("BOTTOMRIGHT") else f:StartMoving() end
+        if self == f.grip then
+            w.sizing = true
+            w.sizingW, w.sizingRows = U.WinWidth(w, cfg), U.WinRows(w, cfg)
+            w.preSizeW, w.preSizeH = f:GetWidth(), f:GetHeight()
+            w.preSizeX, w.preSizeY = cfg.meterX or 0, cfg.meterY or 0
+            f:SetScript("OnSizeChanged", OnSizing)
+            f:StartSizing("BOTTOMRIGHT")
+        else
+            f.drag:SetScript("OnUpdate", OnDragGuide)
+            f:StartMoving()
+        end
     end
     local function Stop(self)
         if not self.moving then return end
         self.moving = nil
+        w.sizing, w.sizingW, w.sizingRows = nil, nil, nil
+        local sib = id == 1 and S.win2 or S.win1
+        if sib then sib.syncSizing, sib.sizingW, sib.sizingRows = nil, nil, nil end
+        f:SetScript("OnSizeChanged", nil)
+        f.drag:SetScript("OnUpdate", nil)
+        U.ShowSnapGuide()
         f:StopMovingOrSizing()
         local cfg = S.cfg
         local x, y = f:GetCenter()
+        local cx, cy = UIParent:GetCenter()
         local wKey = id == 1 and "meterWidth" or "meter2W"
         local rKey = id == 1 and "meterRows" or "meter2Rows"
         local xKey = id == 1 and "meterX" or "meter2X"
         local yKey = id == 1 and "meterY" or "meter2Y"
         local anchorId = id == 1 and "trash_meter" or "trash_meter2"
+        local dSide, dx, dy = U.ParseDock(cfg)
         if self == f.grip then
             local fw, fh = f:GetWidth(), f:GetHeight()
             cfg[wKey] = ns.Normalize(HUD.meterWidth, fw)
             cfg[rKey] = ns.Normalize(HUD.meterRows, (fh - w.trim) / w.step)
             x = x + (cfg[wKey] - fw) / 2
             y = y + (fh - w.trim - cfg[rKey] * w.step) / 2
+            cfg[xKey], cfg[yKey] = math.floor(x - cx + .5), math.floor(y - cy + .5)
+            local syncBoth = dSide and cfg.meterSyncDockSize ~= false and sib and sib.frame and sib.frame:IsShown()
+            if syncBoth then
+                local newW, newRows = cfg[wKey], cfg[rKey]
+                local newH = w.trim + newRows * w.step
+                cfg.meterWidth, cfg.meter2W = newW, newW
+                cfg.meterRows, cfg.meter2Rows = newRows, newRows
+                cfg.meter2Custom = true
+                if id == 1 then
+                    if dSide == "right" then cfg.meter2X, cfg.meter2Y = cfg.meterX + newW + 2, cfg.meterY
+                    elseif dSide == "left" then cfg.meter2X, cfg.meter2Y = cfg.meterX - newW - 2, cfg.meterY
+                    elseif dSide == "bottom" then cfg.meter2X, cfg.meter2Y = cfg.meterX, math.floor(cfg.meterY - newH - 2 + .5)
+                    else cfg.meter2X, cfg.meter2Y = cfg.meterX, math.floor(cfg.meterY + newH + 2 + .5) end
+                else
+                    if dSide == "right" then cfg.meterX, cfg.meterY = cfg.meter2X - newW - 2, cfg.meter2Y
+                    elseif dSide == "left" then cfg.meterX, cfg.meterY = cfg.meter2X + newW + 2, cfg.meter2Y
+                    elseif dSide == "bottom" then cfg.meterX, cfg.meterY = cfg.meter2X, math.floor(cfg.meter2Y + newH + 2 + .5)
+                    else cfg.meterX, cfg.meterY = cfg.meter2X, math.floor(cfg.meter2Y - newH - 2 + .5) end
+                end
+                U.SaveDock(cfg, dSide)
+            elseif id == 2 then
+                cfg.meter2Custom = true
+                if dSide then U.SaveDock(cfg, dSide) end
+            elseif dSide and S.win2 and S.win2.frame and S.win2.frame:IsShown() then
+                local newH = w.trim + cfg.meterRows * w.step
+                local oldW, oldH = w.preSizeW or fw, w.preSizeH or fh
+                local oldX, oldY = w.preSizeX or cfg.meterX, w.preSizeY or cfg.meterY
+                if dSide == "right" then
+                    cfg.meter2X = math.floor((cfg.meter2X or 0) + (cfg.meterX + cfg.meterWidth / 2) - (oldX + oldW / 2) + .5)
+                elseif dSide == "left" then
+                    cfg.meter2X = math.floor((cfg.meter2X or 0) + (cfg.meterX - cfg.meterWidth / 2) - (oldX - oldW / 2) + .5)
+                elseif dSide == "bottom" then
+                    cfg.meter2Y = math.floor((cfg.meter2Y or 0) + (cfg.meterY - newH / 2) - (oldY - oldH / 2) + .5)
+                elseif dSide == "top" then
+                    cfg.meter2Y = math.floor((cfg.meter2Y or 0) + (cfg.meterY + newH / 2) - (oldY + oldH / 2) + .5)
+                end
+                U.SaveDock(cfg, dSide)
+            end
+        elseif id == 1 and dSide and S.win2 and S.win2.frame and S.win2.frame:IsShown() then
+            cfg.meterX, cfg.meterY = math.floor(x - cx + .5), math.floor(y - cy + .5)
+            cfg.meter2X, cfg.meter2Y = cfg.meterX + dx, cfg.meterY + dy
+            W.Position(S.win2)
+        else
+            local side
+            x, y, side = U.SnapToSibling(w, x, y, f:GetWidth(), f:GetHeight())
+            cfg[xKey], cfg[yKey] = math.floor(x - cx + .5), math.floor(y - cy + .5)
+            if id == 2 then
+                cfg.meter2Custom = true
+                U.SaveDock(cfg, side)
+            elseif side then
+                local flip = {right = "left", left = "right", top = "bottom", bottom = "top"}
+                U.SaveDock(cfg, flip[side])
+            end
         end
-        local cx, cy = UIParent:GetCenter()
-        cfg[xKey], cfg[yKey] = math.floor(x - cx + .5), math.floor(y - cy + .5)
         if ns.GetAnchor and ns.GetAnchor(anchorId) then ns.SetAnchor(anchorId, nil) end
         if self == f.grip then Meter.Apply(cfg, ns.db.ebonhold) else W.Position(w) end
         U.SaveSettings()
@@ -1788,7 +2025,13 @@ function W.CreateWindow(id)
         handle:HookScript("OnHide", Stop)
     end
     f.title = U.Label(w, f.drag, "LEFT", true)
-    f.title:SetAllPoints(f.drag)
+    f.title:SetPoint("TOPLEFT", f.drag, "TOPLEFT", 0, 0)
+    f.title:SetPoint("BOTTOMRIGHT", f.drag, "BOTTOMRIGHT", 0, 0)
+    f.hdrTime = U.Label(w, f.drag, "RIGHT")
+    f.hdrTime:SetPoint("TOPRIGHT", f.drag, "TOPRIGHT", -2, 0)
+    f.hdrTime:SetPoint("BOTTOMRIGHT", f.drag, "BOTTOMRIGHT", -2, 0)
+    f.hdrTime:SetWidth(48)
+    f.hdrTime:Hide()
     if id == 1 then
         local tabs = {}
         for i, tab in ipairs(C.scopes) do tabs[i] = {label = tab, value = tab} end
@@ -1803,7 +2046,10 @@ function W.CreateWindow(id)
             U.Leave(b)
             ns.OpenPicker(b, tabs, b.label:GetText(), function(tab) W.Navigate(w, tab) end, U.MeterPalette(S.cfg))
         end)
-        f.scope.tip = "Live shows the current or last fight. Runs shows full totals.\nRecords keeps your instance and boss Personal Bests — click any record to compare side-by-side.\nDeaths shows the last 10 seconds. Right-click to go back."
+        f.scope.baseTip = "Live shows the current or last fight. Runs shows full totals.\nRecords keeps your instance and boss Personal Bests — click any record to compare side-by-side.\nDeaths shows the last 10 seconds. Right-click to go back."
+        f.scope.tip = f.scope.baseTip
+        U.AttachIcon(f.metric, "IconMetric.tga", 14)
+        U.AttachIcon(f.scope, "IconScope.tga", 14)
         for _, b in ipairs({f.metric, f.scope}) do
             b.win = w
             b:SetScript("OnEnter", U.Tooltip)
@@ -1815,6 +2061,7 @@ function W.CreateWindow(id)
             S.reportWin = w
             ns.OpenPicker(b, C.reportTargets, nil, function(ch) W.SendReport(S.reportWin or w, ch) end, U.MeterPalette(S.cfg))
         end)
+        U.AttachIcon(f.repBtn, "IconReport.tga", 14)
         f.win2Btn = W.Button(w, "+2", "Toggle second meter window", function()
             if not S.cfg then return end
             local opening = not S.cfg.meterSecondWindow
@@ -1847,6 +2094,7 @@ function W.CreateWindow(id)
         end)
         f.metric.win = w
         f.metric.tip = "Choose what the second meter window displays."
+        U.AttachIcon(f.metric, "IconMetric.tga", 14)
         f.metric:SetScript("OnEnter", U.Tooltip)
         f.metric:SetScript("OnLeave", U.Leave)
         f.metric:SetScript("OnHide", U.Leave)
@@ -1855,12 +2103,14 @@ function W.CreateWindow(id)
             S.reportWin = w
             ns.OpenPicker(b, C.reportTargets, nil, function(ch) W.SendReport(S.reportWin or w, ch) end, U.MeterPalette(S.cfg))
         end)
+        U.AttachIcon(f.repBtn, "IconReport.tga", 14)
         f.lockBtn = W.Button(w, "Lock", "Lock or unlock this window independently", function()
             if not S.cfg then return end
             U.Save("meter2Locked", not S.cfg.meter2Locked)
             W.Layout(w)
             W.Render(w)
         end)
+        U.AttachIcon(f.lockBtn, "IconLock.tga", 14)
         f.closeBtn = W.Button(w, "×", "Hide second meter window", function()
             U.Save("meterSecondWindow", false)
             Meter.Apply(S.cfg, ns.db.ebonhold)
@@ -1941,8 +2191,8 @@ end
 function W.Layout(w)
     local f, cfg = w.frame, S.cfg
     local isWin1 = w.id == 1
-    local fw = isWin1 and cfg.meterWidth or (cfg.meter2W or 324)
-    local n = isWin1 and cfg.meterRows or (cfg.meter2Rows or 5)
+    local fw = U.WinWidth(w, cfg)
+    local n = U.WinRows(w, cfg)
     local size = cfg.meterFontSize
     local h = math.max(cfg.meterRowHeight, size + 5)
     local compact = cfg.meterCompact and w.inCombat
@@ -1973,19 +2223,24 @@ function W.Layout(w)
     U.Show(f.scroll, false) -- Pagination dropped cleanly per user request.
     f:SetMinResize(HUD.meterWidth.min, w.trim + HUD.meterRows.min * step)
     f:SetMaxResize(HUD.meterWidth.max, w.trim + HUD.meterRows.max * step)
-    f:SetWidth(fw); f:SetHeight(bottom + foot)
+    if not w.sizing then
+        f:SetWidth(fw); f:SetHeight(bottom + foot)
+    end
     f:EnableMouse(mouse)
     f:EnableMouseWheel(mouse)
     f.drag:EnableMouse(mouse and not locked)
-    W.Position(w)
+    if not w.sizing and not w.syncSizing then W.Position(w) end
 
     local pal = U.MeterPalette(cfg)
     local font = not ns.cjk and C.fonts[cfg.meterFont]
     S.face, S.boldFace, S.flags = font or ns.UIFont(false), font or ns.UIFont(true), C.outlines[cfg.meterOutline] or ns.FontFlags()
+    local slim = fw < 280
+    local iconMode = (cfg.meterHeaderStyle or 1) == 1 or slim
+    w.slim, w.iconMode = slim, iconMode
     local pixel = ns.Pixel(f, 1)
     local glassOn = cfg.meterGlassStyle ~= false
-    local styleSig = fmt("%s:%d:%d:%d:%d:%s:%d:%d:%.4f:%s", S.palSig or "", cfg.meterOpacity, cfg.meterBorder and 1 or 0,
-        glassOn and 1 or 0, cfg.meterNumberFormat or 1, S.face or "", size, fw < 318 and 1 or 0, pixel, S.flags or "")
+    local styleSig = fmt("%s:%d:%d:%d:%d:%d:%s:%d:%d:%.4f:%s", S.palSig or "", cfg.meterOpacity, cfg.meterBorder and 1 or 0,
+        glassOn and 1 or 0, cfg.meterNumberFormat or 1, iconMode and 1 or 0, S.face or "", size, slim and 2 or (fw < 318 and 1 or 0), pixel, S.flags or "")
     local styleChanged = w.styleSig ~= styleSig or not w.rowStyleCount or w.rowStyleCount < n
     if styleChanged then
         if glassOn and ns.ApplyGlassChrome then
@@ -1996,40 +2251,73 @@ function W.Layout(w)
         end
     end
     if isWin1 then
-        local cogW = 22
-        local w2W = 22
-        local repW = 26
-        local scopeW = fw >= 340 and 78 or (fw >= 312 and 68 or 64)
-        local metricW = fw >= 340 and 96 or (fw >= 312 and 86 or 80)
         local rx = fw - 4
-        U.Place(f.cog, rx - cogW, 4, cogW, 22, f); rx = rx - cogW - 2
-        U.Place(f.win2Btn, rx - w2W, 4, w2W, 22, f); rx = rx - w2W - 2
-        U.Place(f.repBtn, rx - repW, 4, repW, 22, f); rx = rx - repW - 2
-        U.Place(f.scope, rx - scopeW, 4, scopeW, 22, f); rx = rx - scopeW - 2
-        U.Place(f.metric, rx - metricW, 4, metricW, 22, f); rx = rx - metricW - 2
+        if iconMode then
+            local bw = slim and 20 or 22
+            local by = slim and 5 or 4
+            U.Place(f.cog, rx - bw, by, bw, bw, f); rx = rx - bw - 2
+            U.Place(f.win2Btn, rx - bw, by, bw, bw, f); rx = rx - bw - 2
+            U.Place(f.repBtn, rx - bw, by, bw, bw, f); rx = rx - bw - 2
+            U.Place(f.scope, rx - bw, by, bw, bw, f); rx = rx - bw - 2
+            U.Place(f.metric, rx - bw, by, bw, bw, f); rx = rx - bw - 2
+            local isz = slim and 14 or 15
+            f.cog.icon:SetWidth(isz); f.cog.icon:SetHeight(isz)
+        else
+            local cogW, w2W, repW = 22, 22, 26
+            local scopeW = fw >= 340 and 78 or (fw >= 312 and 68 or 64)
+            local metricW = fw >= 340 and 96 or (fw >= 312 and 86 or 80)
+            U.Place(f.cog, rx - cogW, 4, cogW, 22, f); rx = rx - cogW - 2
+            U.Place(f.win2Btn, rx - w2W, 4, w2W, 22, f); rx = rx - w2W - 2
+            U.Place(f.repBtn, rx - repW, 4, repW, 22, f); rx = rx - repW - 2
+            U.Place(f.scope, rx - scopeW, 4, scopeW, 22, f); rx = rx - scopeW - 2
+            U.Place(f.metric, rx - metricW, 4, metricW, 22, f); rx = rx - metricW - 2
+            f.cog.icon:SetWidth(16); f.cog.icon:SetHeight(16)
+        end
         w.hdrDragEnd = rx
-        U.Place(f.drag, 8, 1, math.max(24, rx - 8), 28, f)
-        if styleChanged then f.cog.icon:SetVertexColor(unpack(pal.ink)) end
+        U.Place(f.drag, 8, 1, math.max(16, rx - 8), 28, f)
+        if styleChanged then
+            f.cog.icon:SetVertexColor(unpack(pal.ink))
+            f.metric.icon:SetVertexColor(unpack(pal.accent))
+            f.scope.icon:SetVertexColor(unpack(pal.ink))
+            f.repBtn.icon:SetVertexColor(unpack(pal.ink))
+        end
     else
-        local closeW = 20
-        local lockW = 30
-        local repW = 26
-        local metricW = fw >= 340 and 90 or 76
         local rx = fw - 4
-        U.Place(f.closeBtn, rx - closeW, 4, closeW, 22, f); rx = rx - closeW - 2
-        U.Place(f.lockBtn, rx - lockW, 4, lockW, 22, f); rx = rx - lockW - 2
-        U.Place(f.repBtn, rx - repW, 4, repW, 22, f); rx = rx - repW - 2
-        U.Place(f.metric, rx - metricW, 4, metricW, 22, f); rx = rx - metricW - 2
+        if iconMode then
+            local bw = slim and 20 or 22
+            local by = slim and 5 or 4
+            U.Place(f.closeBtn, rx - bw, by, bw, bw, f); rx = rx - bw - 2
+            U.Place(f.lockBtn, rx - bw, by, bw, bw, f); rx = rx - bw - 2
+            U.Place(f.repBtn, rx - bw, by, bw, bw, f); rx = rx - bw - 2
+            U.Place(f.metric, rx - bw, by, bw, bw, f); rx = rx - bw - 2
+        else
+            local closeW, lockW, repW = 20, 30, 26
+            local metricW = fw >= 340 and 90 or 76
+            U.Place(f.closeBtn, rx - closeW, 4, closeW, 22, f); rx = rx - closeW - 2
+            U.Place(f.lockBtn, rx - lockW, 4, lockW, 22, f); rx = rx - lockW - 2
+            U.Place(f.repBtn, rx - repW, 4, repW, 22, f); rx = rx - repW - 2
+            U.Place(f.metric, rx - metricW, 4, metricW, 22, f); rx = rx - metricW - 2
+        end
         w.hdrDragEnd = rx
-        U.Place(f.drag, 8, 1, math.max(24, rx - 8), 28, f)
+        U.Place(f.drag, 8, 1, math.max(16, rx - 8), 28, f)
+        if styleChanged then
+            f.metric.icon:SetVertexColor(unpack(pal.accent))
+            f.repBtn.icon:SetVertexColor(unpack(pal.ink))
+        end
+    end
+    for _, b in ipairs(isWin1 and {f.metric, f.scope, f.repBtn} or {f.metric, f.repBtn, f.lockBtn}) do
+        if b.icon then U.Show(b.icon, iconMode) end
+        if b.label then U.Show(b.label, not iconMode) end
+        if b.arrow then U.Show(b.arrow, not iconMode) end
     end
     if header then
         U.Place(f.headerRule, 6, 27, fw - 12, pixel, f)
         if styleChanged then f.headerRule:SetTexture(pal.outline[1], pal.outline[2], pal.outline[3], 0.22) end
     end
-    U.Place(f.context, 8, contextY, fw - 122, 23, f)
-    U.Place(f.category, fw - 114, contextY, 58, 23, f)
-    U.Place(f.action, fw - 56, contextY, 52, 23, f)
+    local actW, catW = slim and 40 or 52, slim and 48 or 58
+    U.Place(f.context, 8, contextY, math.max(36, fw - actW - catW - 16), 23, f)
+    U.Place(f.category, fw - actW - catW - 4, contextY, catW, 23, f)
+    U.Place(f.action, fw - actW - 4, contextY, actW, 23, f)
     local grip = mouse and not locked and not compact
     local right = fw - (grip and 22 or 8)
     w.footerWidth = math.max(20, right - 9)
@@ -2083,8 +2371,11 @@ function W.Layout(w)
     if isWin1 then
         U.Paint(f.win2Btn.label, cfg.meterSecondWindow and "2" or "+2", cfg.meterSecondWindow and pal.accent or pal.ink)
     elseif f.lockBtn then
-        f.lockBtn.tip = locked and "Window 2 is locked — click to unlock" or "Window 2 is unlocked — click to lock"
+        local docked = U.ParseDock(cfg) ~= nil
+        f.lockBtn.tip = (locked and "Window 2 is locked — click to unlock" or "Window 2 is unlocked — click to lock")
+            .. (docked and "\nDocked to Window 1 (moves with Window 1; drag Window 2 away to undock)." or "")
         U.Paint(f.lockBtn.label, "Lock", locked and pal.accent or pal.muted)
+        if f.lockBtn.icon then f.lockBtn.icon:SetVertexColor(unpack(locked and pal.accent or pal.muted)) end
     end
     w.styleSig, w.rowStyleCount = styleSig, n
 end
@@ -2097,23 +2388,26 @@ end
 
 function W.Columns(w, mode, durations)
     local f, cfg = w.frame, S.cfg
-    local fw = w.id == 1 and cfg.meterWidth or (cfg.meter2W or 324)
+    local fw = U.WinWidth(w, cfg)
     local procs = not S.preview and w.page == "Live" and w.view.report == "procs"
     local numFmt = cfg.meterNumberFormat or 1
     if w.columns == mode and w.durations == durations and w.procs == procs and w.numFmt == numFmt then return end
     w.columns, w.durations, w.procs, w.numFmt = mode, durations, procs, numFmt
     local h = w.rowHeight
-    local col = math.max(62, math.ceil(4.5 * cfg.meterFontSize))
+    local slim = fw < 280
+    local col = slim and W.ColumnWidth(w, "999.99M", 54) or math.max(62, math.ceil(4.5 * cfg.meterFontSize))
     if numFmt >= 3 then
         local sample = numFmt == 3 and "9,999,999,999" or "9999999999"
         col = math.min(math.floor(fw * 0.34), math.max(col, W.ColumnWidth(w, sample, 82)))
     end
-    local share, right = 0, col
+    w.hideShare = fw < 255 and mode == 1 and not durations and not procs
+    local share = 0
+    local right = (slim and (mode == 3 or mode == 4)) and W.ColumnWidth(w, "100.0%", 40) or col
     if procs then
         share = W.ColumnWidth(w, numFmt >= 3 and "999,999,999" or "999.99M", numFmt >= 3 and 76 or 54) + C.SHARE_GAP
         col = W.ColumnWidth(w, "~99999", 40)
         right = W.ColumnWidth(w, "100.0%", 45)
-    elseif mode == 1 or durations then
+    elseif (mode == 1 or durations) and not w.hideShare then
         share = W.ColumnWidth(w, durations and "000.00s" or "100.0%", 0) + C.SHARE_GAP
     end
     local gap = mode >= 5 and 0 or right + 6
@@ -2141,7 +2435,7 @@ function W.Columns(w, mode, durations)
         U.Place(f.col1, x, y, col, 19, f)
         U.Place(f.col2, fw - right - 8, y, right, 19, f)
     end
-    local n = w.id == 1 and cfg.meterRows or (cfg.meter2Rows or 5)
+    local n = U.WinRows(w, cfg)
     for i = 1, n do
         local b = w.rows[i]
         U.Place(b.amount, x - 4, 0, col, h, b)
@@ -2337,7 +2631,7 @@ end
 
 function W.DrawRows(w, list, n, start, r, display, peak, smooth)
     local p, cfg = S.palette, S.cfg
-    local fw = w.id == 1 and cfg.meterWidth or (cfg.meter2W or 324)
+    local fw = U.WinWidth(w, cfg)
     w.animating = false
     for i, b in ipairs(w.rows) do
         local d, prev = i <= n and list[start + i] or nil, b.data
@@ -2358,7 +2652,9 @@ function W.DrawRows(w, list, n, start, r, display, peak, smooth)
             local name = d.caption or d.name
             if cfg.meterRanks and (S.preview or w.page == "Live") then name = (start + i) .. ". " .. name end
             U.Paint(b.left, name, d.boss and p.accent or (d.isPB or (d.part and d.part.best)) and p.ready or p.ink)
-            U.Paint(b.share, d.procDamage and U.Short(d.procDamage) or d.duration or d.percent, p.ink)
+            local shareTxt = (w.hideShare and not d.procDamage and not d.duration) and ""
+                or (d.procDamage and U.Short(d.procDamage) or d.duration or d.percent)
+            U.Paint(b.share, shareTxt, p.ink)
             U.Paint(b.amount, d.left, w.page == "Recap" and d.tint or p.ink)
             U.Paint(b.rate, d.right, p.ink)
             local value = d.value or d.amount
@@ -2391,6 +2687,19 @@ function W.RenderPreview(w)
     W.Columns(w, mode)
     local left, right = W.Headings(mode, display.column, display.rate, display.rate)
     U.Paint(f.title, "Preview", p.accent)
+    if f.hdrTime then
+        if w.iconMode then
+            f.title:ClearAllPoints()
+            f.title:SetPoint("TOPLEFT", f.drag, "TOPLEFT", 0, 0)
+            f.title:SetPoint("BOTTOMRIGHT", f.drag, "BOTTOMRIGHT", -46, 0)
+            U.Paint(f.hdrTime, "1:00", p.muted)
+            f.hdrTime:Show()
+        else
+            f.title:ClearAllPoints()
+            f.title:SetAllPoints(f.drag)
+            f.hdrTime:Hide()
+        end
+    end
     U.Paint(f.metric.label, HUD.meterViews[display == C.views[1] and 1 or w.metricIndex], p.accent)
     U.Paint(f.scope.label, "Sample", p.ink)
     f.context:SetWidth(cfg.meterWidth - 16)
@@ -2684,13 +2993,18 @@ function W.Render(w)
         or w.page == "AbilityDiff" and (w.fromRecords and "Records" or "Boss diff") or w.page
     if w.segment then tab = w.segment.parts and "Pulls" or "Bosses"
     elseif tab == "Live" and w.pinned and (w.runOffset or w.pinned.finalized) then tab = "Runs" end
-    f.metric.tip = U.SpecialPage(w) and "Choose a metric to return to the meter." or w.view.tip
+    local metricLabel
     if w.id == 1 then
-        U.Paint(f.metric.label, U.SpecialPage(w) and "Metric" or HUD.meterViews[w.metricIndex], p.accent)
+        metricLabel = U.SpecialPage(w) and "Metric" or HUD.meterViews[w.metricIndex]
+        U.Paint(f.metric.label, metricLabel, p.accent)
         U.Paint(f.scope.label, tab, p.ink)
+        f.metric.tip = (w.iconMode and ("Metric: " .. metricLabel .. "\n") or "")
+            .. (U.SpecialPage(w) and "Choose a metric to return to the meter." or (w.view.tip or ""))
+        f.scope.tip = (w.iconMode and ("Scope: " .. tab .. "\n") or "") .. (f.scope.baseTip or "")
     else
-        local label = HUD.secondViews and HUD.secondViews[cfg.meterSecondView or 2] or HUD.meterViews[w.metricIndex]
-        U.Paint(f.metric.label, label, p.accent)
+        metricLabel = HUD.secondViews and HUD.secondViews[cfg.meterSecondView or 2] or HUD.meterViews[w.metricIndex]
+        U.Paint(f.metric.label, metricLabel, p.accent)
+        f.metric.tip = (w.iconMode and ("Metric: " .. metricLabel .. "\n") or "") .. "Choose what the second meter window displays."
     end
     local back = w.actor or w.enemy or w.segment or (w.page ~= "Live" and not (w.id == 2 and w.page == w.secondBasePage))
         or (w.pinned and (w.view.buffs or w.view.report or not m))
@@ -2711,54 +3025,99 @@ function W.Render(w)
     local wv = w.view
     local pbActive = w.page == "Live" and (not wv or (not wv.field and not wv.buffs and not wv.report))
     local best = pbActive and ((part and part.best) or (part == m and r and r.best))
+    local bestAt = pbActive and ((part and part.best and part.bestAt) or (part == m and r and r.best and r.bestAt))
+    local nowT = GetTime and GetTime() or 0
+    local bestFresh = best and bestAt and (nowT - bestAt) < 12
+    if bestFresh and f.CreateAnimationGroup then
+        if not w.pbTimer then
+            local ag = f:CreateAnimationGroup()
+            local anim = ag:CreateAnimation("Animation")
+            ag:SetScript("OnFinished", function() W.Render(w) end)
+            w.pbTimer, w.pbAnim = ag, anim
+        end
+        if w.pbTimerAt ~= bestAt then
+            w.pbTimerAt = bestAt
+            w.pbTimer:Stop()
+            w.pbAnim:SetDuration(math.max(.1, 12.1 - (nowT - bestAt)))
+            w.pbTimer:Play()
+        end
+    elseif w.pbTimer then
+        w.pbTimer:Stop()
+        w.pbTimerAt = nil
+    end
     local bestLabel = (part and part.best and part.name) or (r and r.zone) or title
-    local fw = w.id == 1 and cfg.meterWidth or (cfg.meter2W or 324)
+    local fw = U.WinWidth(w, cfg)
     local ctxShown = f.context:IsShown()
     local hdrShown = f.drag:IsShown()
-    f.context:SetWidth(fw - (category and 122 or action and 64 or 16))
+    local actW, catW = w.slim and 40 or 52, w.slim and 48 or 58
+    f.context:SetWidth(math.max(36, fw - (category and (actW + catW + 16) or action and (actW + 12) or 16)))
     U.Paint(f.context, best and (bestLabel .. " · " .. best) or title, best and p.ready or p.ink)
     local hdrX = 8
     if action and ctxShown then
         local contextY = hdrShown and 28 or 3
-        U.Place(f.action, fw - 56, contextY, 52, 23, f)
+        U.Place(f.action, fw - actW - 4, contextY, actW, 23, f)
         f.action.tip = back and "Go back one level." or "View abilities. Right-click a bar to go back."
         f.action:Show()
         U.Paint(f.action.label, back and "Back" or w.view.incoming and "Spells" or "Me", p.accent)
     elseif back and hdrShown and not w.compact then
-        U.Place(f.action, hdrX, 4, 40, 22, f)
+        local bw = w.slim and 20 or 40
+        U.Place(f.action, hdrX, w.slim and 5 or 4, bw, w.slim and 20 or 22, f)
         f.action.tip = "Go back one level."
         f.action:Show()
-        U.Paint(f.action.label, "Back", p.accent)
-        hdrX = hdrX + 44
+        U.Paint(f.action.label, w.slim and "<" or "Back", p.accent)
+        hdrX = hdrX + bw + 3
     else f.action:Hide() end
     if category and ctxShown then
         local contextY = hdrShown and 28 or 3
-        U.Place(f.category, fw - 114, contextY, 58, 23, f)
+        U.Place(f.category, fw - actW - catW - 4, contextY, catW, 23, f)
         f.category:Show()
         U.Paint(f.category.label, category, p.accent)
     elseif category and hdrShown and not w.compact and f.category.graph and w.id == 1 then
-        U.Place(f.category, hdrX, 4, 24, 22, f)
+        local tw = w.slim and 20 or 24
+        U.Place(f.category, hdrX, w.slim and 5 or 4, tw, w.slim and 20 or 22, f)
         f.category:Show()
         U.Paint(f.category.label, "TL", p.accent)
-        hdrX = hdrX + 28
+        hdrX = hdrX + tw + 3
     else f.category:Hide() end
     local remW = (w.hdrDragEnd or 80) - hdrX
     if hdrShown then U.Place(f.drag, hdrX, 1, math.max(12, remW), 28, f) end
+    local hdrSec = r and part and Meter.Seconds(r, part) or 0
+    local timeStr = (w.iconMode and hdrShown and not U.SpecialPage(w)) and U.ShortTime(hdrSec) or nil
+    local showTime = timeStr ~= nil and remW >= 96
+    local titleW = showTime and (remW - 46) or remW
+    f.title:ClearAllPoints()
+    f.title:SetPoint("TOPLEFT", f.drag, "TOPLEFT", 0, 0)
+    f.title:SetPoint("BOTTOMRIGHT", f.drag, "BOTTOMRIGHT", showTime and -46 or 0, 0)
+    if showTime then
+        U.Paint(f.hdrTime, timeStr, p.muted)
+        f.hdrTime:Show()
+    else
+        f.hdrTime:Hide()
+    end
     local titleText
-    if hdrX == 8 or remW >= 68 then
-        titleText = best and "New best" or (w.id == 1 and "Trashed!" or "Trashed! 2")
-    elseif best and remW >= 24 then
+    if w.iconMode then
+        local baseLabel = U.SpecialPage(w) and tab or metricLabel
+        if not U.SpecialPage(w) and w.id == 1 and tab ~= "Live" and titleW >= 110 then
+            baseLabel = metricLabel .. " · " .. tab
+        end
+        if bestFresh and titleW >= 82 then titleText = baseLabel .. " · PB"
+        elseif bestFresh and titleW >= 24 and hdrX > 8 then titleText = "PB"
+        elseif titleW >= 28 then titleText = baseLabel
+        else titleText = "" end
+    elseif hdrX == 8 or remW >= 68 then
+        titleText = bestFresh and "New best" or (w.id == 1 and "Trashed!" or "Trashed! 2")
+    elseif bestFresh and remW >= 24 then
         titleText = "PB"
     else
         titleText = ""
     end
-    U.Paint(f.title, titleText, best and p.ready or p.accent)
+    U.Paint(f.title, titleText, bestFresh and p.ready or p.accent)
     U.Paint(f.head, head, p.ink); U.Paint(f.col1, left, p.ink); U.Paint(f.col2, right, p.ink)
     f.headTip.tip = w.headTip or "Click a row to drill down · Right-click to go back"
     if (w.page ~= "Live" and w.page ~= "Runs") or display.report then
         for _, d in ipairs(list) do peak = math.max(peak, d.value or d.amount or 0) end
     end
-    local n = w.id == 1 and cfg.meterRows or (cfg.meter2Rows or 5)
+    local n = U.WinRows(w, cfg)
     w.offset = math.max(0, math.min(w.offset, #list - n))
     if f.footer:IsShown() then
         f.scroll:SetText("")
@@ -2823,6 +3182,26 @@ function Meter.Refresh(reset)
     W.RenderAll()
 end
 
+function W.InitSecondWindow(cfg)
+    if not cfg or cfg.meter2Custom then return end
+    local w1 = cfg.meterWidth or 324
+    cfg.meter2W = w1
+    cfg.meter2Rows = cfg.meterRows or 6
+    if not cfg.meterSecondView then cfg.meterSecondView = 2 end
+    local gap = 2
+    local x1, y1 = cfg.meterX or 398, cfg.meterY or -190
+    local uiW = (UIParent and UIParent.GetWidth and UIParent:GetWidth()) or 1280
+    local rightX = x1 + w1 + gap
+    local dockSide
+    if rightX + w1 / 2 <= uiW / 2 - 4 then
+        cfg.meter2X, dockSide = rightX, "right"
+    else
+        cfg.meter2X, dockSide = x1 - w1 - gap, "left"
+    end
+    cfg.meter2Y = y1
+    U.SaveDock(cfg, dockSide)
+end
+
 function Meter.Apply(settings, enabled)
     if S.win1 then ns.ClosePicker(S.win1.frame) end
     if S.win2 then ns.ClosePicker(S.win2.frame) end
@@ -2851,6 +3230,7 @@ function Meter.Apply(settings, enabled)
         W.Render(S.win1)
     end
     if S.cfg.meterSecondWindow and not S.preview and Meter.enabled and S.cfg.meterVisible then
+        W.InitSecondWindow(S.cfg)
         if not S.win2 then
             S.win2 = W.CreateWindow(2)
             W.SyncSecondView(S.win2)

@@ -359,6 +359,8 @@ local function Kill(rec, part, name, t)
         best.run, best.pull = rec.id, pull.number
         part.best = table.concat(wins, " · ")
         pull.best = part.best
+        local bt = GetTime and GetTime() or 0
+        part.bestAt, pull.bestAt = bt, bt
     end
 end
 
@@ -436,6 +438,8 @@ function Meter.RecordInstanceBest(rec)
         best.bossKills = max(best.bossKills or 0, bossKills)
         rec.best = table.concat(wins, " · ")
         m.best = rec.best
+        local bt = GetTime and GetTime() or 0
+        rec.bestAt, m.bestAt = bt, bt
     end
 end
 
@@ -1237,6 +1241,9 @@ function Meter.Event(rec, now, combatStart, playerGUID, event, src, name, flags,
         HandleUnitDeath(rec, now, dest, target, event, sessionStart)
         return
     end
+    -- Recover signed 32-bit integer wraparound if a single hit exceeds 2,147,483,647 (preserves -1 overkill sentinel).
+    if type(raw) == "number" and raw < 0 then raw = raw + 4294967296 end
+    if type(excess) == "number" and excess < -1 then excess = excess + 4294967296 end
     local summon = event == "SPELL_SUMMON" or event == "SPELL_CREATE"
     local toMe = dest == playerGUID
     local toFriendly = toMe or (owners and owners[dest] ~= nil)

@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.3.1 (2026-12-28)
+
+Slim multi-window layouts, magnetic docking, reorderable Timeline columns, and high-Ash large-number fixes.
+
+### Highlights
+
+- **Monochrome icon header and top-bar timer.** Switched the default header style to compact monochrome icons (metric, scope, report, lock, and settings) with the active view on the left and a muted combat timer beside the icons. You can switch back to text dropdowns (`Text (auto-slim)`) under Layout in `/trashed settings`.
+- **Slim side-by-side meters (`180px` minimum width) with live resize reflow.** Lowered the minimum width from `292px` to `180px` with tighter slim columns and automatic `%` share hiding below `255px`. Dragging the `//` handle now reflows the header, columns, bars, and row count live while you drag.
+- **Magnetic window snapping, docking, and synced resizing.** Dragging Window 1 or Window 2 near any edge of the other shows an accent snap guide and snaps flush (`2px` gap; hold `Shift` to bypass). Moving Window 1 carries docked Window 2 in lockstep, first Window 2 spawn mirrors Window 1's width and rows next to it showing Healing, and **Resize docked windows together** (default on under Layout) scales both docked windows simultaneously.
+- **Temporary 12-second PB header flash.** Hitting a new boss or instance PB briefly flashes green `PB` in the header for 12 seconds (via a zero-CPU `AnimationGroup` timer) before returning to your normal metric title.
+- **Configurable and reorderable Timeline breakdown columns.** Open `Cfg` in the Timeline to toggle any of 12 columns (`Amount`, `Share`, `DPS`, `Hits`, `Crit %`, `Avg`, `Max`, `Miss`, `Parry`, `Dodge`, `Block`, `Resist`). Right-click any column header or `Cfg` pill to move it left, `Shift` + right-click to move it right, or click `Reset` for default order. Removed redundant `<< 1-6 of N >>` table pagination and widened `Uptime` and `Near-death` legend labels.
+- **Trillions formatting and 32-bit overflow protection.** Added `T` (Trillions) formatting, replaced 32-bit `%d` formatting with `%.0f` so `Full` and `Exact` numbers never overflow past `2.14B` in 32-bit `Wow.exe`, and added signed `int32` wraparound recovery for single hits between `2.14B` and `4.29B`.
+
 ## 1.3.0 (2026-12-27)
 
 Initial public standalone release of Trashed! Combat Analysis for WoW 3.3.5a and Project Ebonhold.
