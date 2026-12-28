@@ -3028,21 +3028,21 @@ function W.Render(w)
     local bestAt = pbActive and ((part and part.best and part.bestAt) or (part == m and r and r.best and r.bestAt))
     local nowT = GetTime and GetTime() or 0
     local bestFresh = best and bestAt and (nowT - bestAt) < 12
-    if bestFresh and f.CreateAnimationGroup then
-        if not w.pbTimer then
-            local ag = f:CreateAnimationGroup()
-            local anim = ag:CreateAnimation("Animation")
-            ag:SetScript("OnFinished", function() W.Render(w) end)
-            w.pbTimer, w.pbAnim = ag, anim
-        end
+    if bestFresh then
+        if not w.pbFrame then w.pbFrame = CreateFrame("Frame") end
         if w.pbTimerAt ~= bestAt then
             w.pbTimerAt = bestAt
-            w.pbTimer:Stop()
-            w.pbAnim:SetDuration(math.max(.1, 12.1 - (nowT - bestAt)))
-            w.pbTimer:Play()
+            local expireAt = bestAt + 12.05
+            w.pbFrame:SetScript("OnUpdate", function(self)
+                if (GetTime and GetTime() or 0) >= expireAt then
+                    self:SetScript("OnUpdate", nil)
+                    w.pbTimerAt = nil
+                    W.Render(w)
+                end
+            end)
         end
-    elseif w.pbTimer then
-        w.pbTimer:Stop()
+    elseif w.pbFrame and w.pbTimerAt then
+        w.pbFrame:SetScript("OnUpdate", nil)
         w.pbTimerAt = nil
     end
     local bestLabel = (part and part.best and part.name) or (r and r.zone) or title
