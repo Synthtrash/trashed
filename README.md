@@ -35,14 +35,15 @@ Click `TL` in the meter header or run `/trashed timeline` to open the full fight
 
 - **Line graph and compact HUD.** Switch between the full smoked-glass timeline (`Lines`) and a 295px compact `HUD` mode. Toggle curve styles (`2px`, `3px`, `Fill`), time granularity, gridlines, and 5 marker lanes (`Uptime`, `Burst`, `Near-death`, `Death`, and `Major CDs`) from the `Cfg` popover.
 - **Compare similar runs.** Pick any saved pull on the same boss or training dummy from the `Compare` dropdown to overlay a ghost curve at `t = 0`. The header shows your damage, DPS, and melee uptime delta, and hovering the graph gives second-by-second deltas.
-- **Avoided hits filter.** The hit log highlights parries, dodges, misses, and partial blocks or resists. Click the `Avoided` pill on the uptime row to jump straight to every swing the boss laughed off.
+- **Avoided hits and configurable columns.** The hit log highlights parries, dodges, misses, and partial blocks or resists. Click the `Avoided` pill on the uptime row to jump straight to every swing the boss laughed off, or open `Cfg` to toggle and reorder `Miss`, `Parry`, `Dodge`, `Block`, and `Resist` columns right in the breakdown table (right-click any header to slide it left, `Shift` + right-click to slide it right).
 - **Click-to-diff Records.** Open the `Records` scope in the compact meter and click any Boss PB or Instance PB row. With two or more matching kills or runs saved, Trashed! opens a side-by-side comparison (`Prev` vs `PB` or `PB` vs `Last`). Boss PBs compare per-ability DPS, crit %, average hit, and hit count; Instance PBs compare clear time, combat time, DPS, gear slots, and Echoes.
 
 ## Layout and multi-window
 
 ![Trashed settings panel with live meter and timeline sparkline preview](docs/images/settings.jpg)
 
-- **Second window (`+2`).** Click `+2` in the header or run `/trashed win2` to open a second independent meter (defaults to Healing, switchable to Damage, Healing, Taken, Deaths, Utility, or Procs). Window 2 starts unlocked and keeps its own lock state.
+- **Second window (`+2`) with magnetic docking.** Click `+2` in the header or run `/trashed win2` to open a second meter that mirrors Window 1's width and rows and docks right beside it showing Healing. Snap the two windows together on any side (hold `Shift` to bypass), drag Window 1 to move both as one, and resize both together live down to `180px` for slim side-by-side meters.
+- **Compact icon header and top-bar timer.** Uses clean monochrome header icons with your active view and combat timer along the top bar by default, or switch to `Text (auto-slim)` under Layout in `/trashed settings`.
 - **Report and copy.** Click `Rep` to post summaries to chat or open a clean copy box for Discord, ready for flexing or gentle raid-lead intervention.
 - **Custom menus and numbers.** Reorder metrics and footer stats in `/trashed settings`, and switch number formatting between Short (`1.23M`), Compact (`1.2M`), Full (`1,234,567`), and Exact (`1234567`).
 - **Smoked glass UI.** Built on a clean dark chrome with subtle top catchlight, live meter and line-graph previews in settings, and full colour and profile customisation.
