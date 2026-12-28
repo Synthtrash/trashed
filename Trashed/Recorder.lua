@@ -135,6 +135,12 @@ local config, active, lastSnap = nil, false, nil
         return math.floor(v * 1000 + 0.5) / 1000
     end
 
+    local function UnwrapInt32(v)
+        local n = tonumber(v)
+        if n and n < 0 then return n + 4294967296 end
+        return n
+    end
+
     local function LogNowEpoch()
         if type(time) == "function" then return time() end
         return math.floor(GetTime and GetTime() or 0)
@@ -145,6 +151,18 @@ local config, active, lastSnap = nil, false, nil
     end
 
     local cleuCache = { lower = {}, lowerN = 0, stampSec = -1, stampStr = "", snapAt = -1, snap = nil }
+    local cleuExtra = {}
+    function cleuCache.UnwrapAux(v, isResisted)
+        local n = tonumber(v)
+        if not n then return nil end
+        if n == -1 then return 0 end
+        if isResisted then
+            if n <= -1000000 then return n + 4294967296 end
+            return n
+        end
+        if n < 0 then return n + 4294967296 end
+        return n
+    end
     function cleuCache.Lower(s)
         if type(s) ~= "string" then return "" end
         local v = cleuCache.lower[s]
@@ -291,26 +309,27 @@ local config, active, lastSnap = nil, false, nil
                 if ta ~= tb then return ta < tb end
                 return a < b
             end)
-            h = (h * 16777619 + 91) % 4294967296
+            h = ((h * 403 + (h % 256) * 16777216) + 91) % 4294967296
             for i = 1, #keys do
                 local k = keys[i]
                 h = HashBuildValue(k, h, depth + 1)
                 h = HashBuildValue(v[k], h, depth + 1)
             end
-            h = (h * 16777619 + 93) % 4294967296
+            h = ((h * 403 + (h % 256) * 16777216) + 93) % 4294967296
             return h
         end
         local s = tv == "string" and v or tostring(v)
-        h = (h * 16777619 + #s) % 4294967296
+        h = ((h * 403 + (h % 256) * 16777216) + #s) % 4294967296
         for i = 1, #s do
-            h = (h * 16777619 + s:byte(i)) % 4294967296
+            h = ((h * 403 + (h % 256) * 16777216) + s:byte(i)) % 4294967296
         end
         return h
     end
 
     local function BuildDigest(b)
         if type(b) ~= "table" then return nil end
-        return string.format("b%08x", HashBuildValue(b, 2166136261, 0))
+        local h = HashBuildValue(b, 2166136261, 0)
+        return string.format("b%04x%04x", math.floor(h / 65536), h % 65536)
     end
 
     local function CloneShallow(src)
@@ -373,6 +392,68 @@ local config, active, lastSnap = nil, false, nil
         end
 
         local countedBuilds = {}
+        local function Recount(srec, bid)
+            local l = Remaining(srec, bytes - 64, 4)
+            if l >= 0 and bid and not countedBuilds[bid] and builds[bid] then
+                l = Remaining(builds[bid], l - 32, 3)
+            end
+            return l
+        end
+        local function StripTimelineSpellMaps(tl)
+            if type(tl) ~= "table" then return nil, false end
+            local changed = false
+            local out = CloneShallow(tl)
+            for idx, bin in ipairs(tl) do
+                if type(bin) == "table" then
+                    local bcopy
+                    for k, v in pairs(bin) do
+                        if type(v) == "table" and (v.sp ~= nil or v.spO ~= nil or v.spR ~= nil) then
+                            if not bcopy then bcopy = CloneShallow(bin) end
+                            local vc = CloneShallow(v)
+                            vc.sp, vc.spO, vc.spR = nil, nil, nil
+                            bcopy[k] = vc
+                            changed = true
+                        end
+                    end
+                    if bcopy then out[idx] = bcopy end
+                end
+            end
+            return out, changed
+        end
+        local function StripAuxMaps(m)
+            local changed = false
+            local mc = CloneShallow(m)
+            local keys = { "enemyCasts", "cdEvents", "groupBuffs", "enemySpells", "debuffs", "realHp", "buffSpans", "debuffSpans" }
+            for i = 1, #keys do
+                local k = keys[i]
+                if mc[k] ~= nil then mc[k] = nil; changed = true end
+            end
+            if type(mc.pulls) == "table" then
+                local pc = {}
+                local pullChanged = false
+                for idx = 1, #mc.pulls do
+                    local p = mc.pulls[idx]
+                    if type(p) == "table" then
+                        local hasAux = false
+                        for i = 1, #keys do
+                            if p[keys[i]] ~= nil then hasAux = true; break end
+                        end
+                        if hasAux then
+                            local cp = CloneShallow(p)
+                            for i = 1, #keys do cp[keys[i]] = nil end
+                            pc[idx] = cp
+                            pullChanged = true
+                        else
+                            pc[idx] = p
+                        end
+                    else
+                        pc[idx] = p
+                    end
+                end
+                if pullChanged then mc.pulls = pc; changed = true end
+            end
+            return mc, changed
+        end
         local function Fits(rec)
             local srec = savedByRec[rec]
             if rec ~= newest and rec ~= last and srec.shaman then
@@ -381,37 +462,77 @@ local config, active, lastSnap = nil, false, nil
                 if srec.shaman.stormfang then c.shaman.stormfang = CloneShallow(srec.shaman.stormfang) end
                 if TrimBulkyShaman(c) then srec = c; savedByRec[rec] = c end
             end
-            local left = Remaining(srec, bytes - 64, 4)
             local bid = srec.buildId
-            if left >= 0 and bid and not countedBuilds[bid] and builds[bid] then
-                left = Remaining(builds[bid], left - 32, 3)
+            local left = Recount(srec, bid)
+            if left < 0 and srec.shaman then
+                -- Trim bulky shaman debug arrays BEFORE sacrificing hit traces!
+                local c = CloneShallow(srec)
+                c.shaman = CloneShallow(srec.shaman)
+                if srec.shaman.stormfang then c.shaman.stormfang = CloneShallow(srec.shaman.stormfang) end
+                if TrimBulkyShaman(c) then
+                    srec = c
+                    savedByRec[rec] = c
+                    left = Recount(srec, bid)
+                end
             end
             if left < 0 and srec.meter and srec.meter.trace then
-                -- Preserve run totals and compact graphs before exact hit evidence.
-                srec = CloneShallow(srec)
-                srec.meter = CloneShallow(srec.meter)
-                srec.meter.trace = nil
-                savedByRec[rec] = srec
-                left = Remaining(srec, bytes - 64, 4)
-                if left >= 0 and bid and not countedBuilds[bid] and builds[bid] then
-                    left = Remaining(builds[bid], left - 32, 3)
-                end
-            end
-            if left < 0 and (rec == last or rec == newest) then
-                -- Trim bulky shaman debug arrays BEFORE dropping rec.meter.
-                if srec.shaman then
-                    local c = CloneShallow(srec)
-                    c.shaman = CloneShallow(srec.shaman)
-                    if srec.shaman.stormfang then c.shaman.stormfang = CloneShallow(srec.shaman.stormfang) end
-                    if TrimBulkyShaman(c) then
-                        srec = c
-                        savedByRec[rec] = c
-                        left = Remaining(srec, bytes - 64, 4)
-                        if left >= 0 and bid and not countedBuilds[bid] and builds[bid] then
-                            left = Remaining(builds[bid], left - 32, 3)
+                -- Keep newest 2,000 trace hits before dropping trace completely.
+                local tr = srec.meter.trace
+                local tn = #tr
+                if tn > 2000 then
+                    local trimmedTr = { first = 1, lost = tr.lost, effects = tr.effects, debuffs = tr.debuffs }
+                    local first = tr.first or 1
+                    local skip = tn - 2000
+                    for j = skip, tn - 1 do
+                        local ev = tr[(first - 1 + j) % tn + 1]
+                        if ev then
+                            if not trimmedTr.lost then trimmedTr.lost = ev.pull end
+                            trimmedTr[#trimmedTr + 1] = ev
                         end
                     end
+                    srec = CloneShallow(srec)
+                    srec.meter = CloneShallow(srec.meter)
+                    srec.meter.trace = trimmedTr
+                    savedByRec[rec] = srec
+                    left = Recount(srec, bid)
                 end
+                if left < 0 then
+                    -- Preserve run totals and compact graphs before exact hit evidence.
+                    srec = CloneShallow(srec)
+                    srec.meter = CloneShallow(srec.meter)
+                    srec.meter.trace = nil
+                    savedByRec[rec] = srec
+                    left = Recount(srec, bid)
+                end
+            end
+            -- Tier A: strip per-spell bin maps (sp, spO, spR) from timeline bins.
+            if left < 0 and srec.meter and srec.meter.timeline then
+                local strippedTl, changed = StripTimelineSpellMaps(srec.meter.timeline)
+                if changed then
+                    srec = CloneShallow(srec)
+                    srec.meter = CloneShallow(srec.meter)
+                    srec.meter.timeline = strippedTl
+                    savedByRec[rec] = srec
+                    left = Recount(srec, bid)
+                end
+            end
+            -- Tier B: strip verbose auxiliary maps from meter and its pulls.
+            if left < 0 and srec.meter then
+                local strippedM, changed = StripAuxMaps(srec.meter)
+                if changed then
+                    srec = CloneShallow(srec)
+                    srec.meter = strippedM
+                    savedByRec[rec] = srec
+                    left = Recount(srec, bid)
+                end
+            end
+            -- Tier C: drop timeline before trimming pulls or wiping meter.
+            if left < 0 and srec.meter and srec.meter.timeline then
+                srec = CloneShallow(srec)
+                srec.meter = CloneShallow(srec.meter)
+                srec.meter.timeline = nil
+                savedByRec[rec] = srec
+                left = Recount(srec, bid)
             end
             if left < 0 and srec.meter and #srec.meter.pulls > 1 and (rec == last or rec == newest) then
                 -- A raid with many adds can outgrow the save budget. Keep whole-run
@@ -421,7 +542,10 @@ local config, active, lastSnap = nil, false, nil
                 srec.meter = CloneShallow(srec.meter)
                 srec.meter.pulls = {}
                 local space = Remaining(srec, bytes - 64, 4)
-                if space >= 0 and bid and not countedBuilds[bid] then space = Remaining(builds[bid], space - 32, 3) end
+                if space >= 0 and bid and not countedBuilds[bid] and builds[bid] then
+                    space = Remaining(builds[bid], space - 32, 3)
+                end
+                if space >= 0 then left = space end
                 local first = #pulls + 1
                 for j = #pulls, 1, -1 do
                     space = Remaining(pulls[j], space - 64, 7)
@@ -436,10 +560,7 @@ local config, active, lastSnap = nil, false, nil
                 if rec.meter then
                     rec.meter = nil -- existing log-only format keeps the build, score and damage totals
                     srec.meter = nil
-                    left = Remaining(srec, bytes - 64, 4)
-                    if left >= 0 and bid and not countedBuilds[bid] and builds[bid] then
-                        left = Remaining(builds[bid], left - 32, 3)
-                    end
+                    left = Recount(srec, bid)
                 end
             end
             if left < 0 then return false end
@@ -773,7 +894,11 @@ local config, active, lastSnap = nil, false, nil
                 end
             end
         end
-        stats.healthMax = SafeNum(UnitHealthMax, "player")
+        if type(ns.GetRealHealth) == "function" then
+            local _, rMax = ns.GetRealHealth("player")
+            if type(rMax) == "number" and rMax > 0 then stats.healthMax = rMax end
+        end
+        if not stats.healthMax then stats.healthMax = SafeNum(UnitHealthMax, "player") end
         stats.powerMax = SafeNum(UnitManaMax, "player") or SafeNum(UnitPowerMax, "player")
         if type(UnitPowerType) == "function" then
             local ok, pType, pToken = pcall(UnitPowerType, "player")
@@ -2506,7 +2631,7 @@ local config, active, lastSnap = nil, false, nil
     end
 
     local function HandleCombatLogEvent(...)
-        local tsArg, subEvent, srcGUID, srcName, srcFlags, dstGUID, dstName, dstFlags, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18 = ...
+        local tsArg, subEvent, srcGUID, srcName, srcFlags, dstGUID, dstName, dstFlags, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20 = ...
 
         -- Fast classification before any clock/date/Round2 work.
         local dmgAmt = nil
@@ -2541,39 +2666,50 @@ local config, active, lastSnap = nil, false, nil
         local deathEv = subEvent == "UNIT_DIED" or subEvent == "UNIT_DESTROYED"
         local playerGUID = runtime.playerGUID or (type(UnitGUID) == "function" and UnitGUID("player")) or nil
         if playerGUID then runtime.playerGUID = playerGUID end
+        local fromFriendlySrc = srcGUID ~= nil and ((playerGUID and srcGUID == playerGUID) or (srcFlags and srcFlags % 8 ~= 0))
         local toFriendlyDst = dstGUID ~= nil and ((playerGUID and dstGUID == playerGUID) or (dstFlags and dstFlags % 8 ~= 0))
         local isAura = subEvent == "SPELL_AURA_APPLIED" or subEvent == "SPELL_AURA_REFRESH" or subEvent == "SPELL_AURA_REMOVED"
+            or subEvent == "SPELL_AURA_APPLIED_DOSE" or subEvent == "SPELL_AURA_REMOVED_DOSE"
+            or subEvent == "SPELL_AURA_BROKEN" or subEvent == "SPELL_AURA_BROKEN_SPELL"
         local isShieldAura = isAura and toFriendlyDst and ready and not runtime.cutoffReached
+        local wantAura = isAura and ready and not runtime.cutoffReached and ns.Trashed.Aura ~= nil and (fromFriendlySrc or toFriendlyDst)
+        local isCastSuccess = subEvent == "SPELL_CAST_SUCCESS"
+        local wantCast = isCastSuccess and ready and not runtime.cutoffReached and ns.Trashed.Cast ~= nil and (
+            fromFriendlySrc
+            or (srcFlags and HasFlag(srcFlags, 0x40) and HasFlag(srcFlags, 0x800)
+                and (runtime.combatStartClock ~= nil or toFriendlyDst or (rec.kind == "trial" and rec.phase == TRIAL_PHASE_RUNNING)))
+        )
         local isMissEvent = subEvent == "SWING_MISSED" or subEvent == "SPELL_MISSED" or subEvent == "SPELL_PERIODIC_MISSED"
             or subEvent == "RANGE_MISSED" or subEvent == "DAMAGE_SHIELD_MISSED" or subEvent == "ENVIRONMENTAL_MISSED"
         local missed = playerGUID and srcGUID == playerGUID and (subEvent == "SWING_MISSED" or subEvent == "SPELL_MISSED"
             or subEvent == "RANGE_MISSED" or subEvent == "SPELL_PERIODIC_MISSED")
         local resisted, blocked, absorbed, missType
         if not healing and (dmgAmt or environmental or isMissEvent or subEvent == "SPELL_ABSORBED") then
-            if subEvent == "SWING_DAMAGE" then resisted, blocked, absorbed = a12, a13, a14
-            elseif environmental then resisted, blocked, absorbed = a13, a14, a15
-            elseif dmgAmt then resisted, blocked, absorbed = a15, a16, a17
+            if subEvent == "SWING_DAMAGE" then resisted, blocked, absorbed = cleuCache.UnwrapAux(a12, true), cleuCache.UnwrapAux(a13), cleuCache.UnwrapAux(a14)
+            elseif environmental then resisted, blocked, absorbed = cleuCache.UnwrapAux(a13, true), cleuCache.UnwrapAux(a14), cleuCache.UnwrapAux(a15)
+            elseif dmgAmt then resisted, blocked, absorbed = cleuCache.UnwrapAux(a15, true), cleuCache.UnwrapAux(a16), cleuCache.UnwrapAux(a17)
             -- WoD+ SPELL_ABSORBED does not exist on stock 3.3.5a; kept as a harmless fallback for custom servers.
-            elseif subEvent == "SPELL_ABSORBED" then absorbed = tonumber(a14) or tonumber(a12)
+            elseif subEvent == "SPELL_ABSORBED" then absorbed = cleuCache.UnwrapAux(a14) or cleuCache.UnwrapAux(a12)
             elseif isMissEvent then
-                local reason, amtMissed = a12, tonumber(a13)
-                if subEvent == "SWING_MISSED" then reason, amtMissed = a9, tonumber(a10)
-                elseif subEvent == "ENVIRONMENTAL_MISSED" then reason, amtMissed = a10, tonumber(a11) end
+                local reason, amtMissed = a12, a13
+                if subEvent == "SWING_MISSED" then reason, amtMissed = a9, a10
+                elseif subEvent == "ENVIRONMENTAL_MISSED" then reason, amtMissed = a10, a11 end
                 missType = reason
-                if reason == "ABSORB" then absorbed = amtMissed
-                elseif reason == "BLOCK" then blocked = amtMissed
-                elseif reason == "RESIST" then resisted = amtMissed end
+                if reason == "ABSORB" then absorbed = cleuCache.UnwrapAux(amtMissed)
+                elseif reason == "BLOCK" then blocked = cleuCache.UnwrapAux(amtMissed)
+                elseif reason == "RESIST" then resisted = cleuCache.UnwrapAux(amtMissed, true) end
             end
         end
         local toFriendlyMiss = toFriendlyDst and (missType == "MISS" or missType == "DODGE" or missType == "PARRY"
             or missType == "IMMUNE" or missType == "DEFLECT" or missType == "EVADE" or missType == "BLOCK" or missType == "RESIST")
         local prevented = not amount and (absorbed or blocked or resisted or toFriendlyMiss)
         local isProcSig = ready and not runtime.cutoffReached and playerGUID and srcGUID == playerGUID
-            and (subEvent == "SPELL_CAST_SUCCESS" or (a12 == "DEBUFF" and (subEvent == "SPELL_AURA_APPLIED" or subEvent == "SPELL_AURA_REFRESH")))
+            and (isCastSuccess or (a12 == "DEBUFF" and (subEvent == "SPELL_AURA_APPLIED" or subEvent == "SPELL_AURA_REFRESH")))
             and type(a9) == "number" and a9 >= 100000
         -- Fast-return when nothing cares about this CLEU event (avoids date()/FormatCombatLogStamp()/Round2()).
         if not amount and not summon and not missed and not prevented and not utility and not deathEv
-            and not isProcSig and not isShieldAura and not (rec.shaman and runtime.sh) then
+            and not isProcSig and not isShieldAura and not wantCast and not wantAura
+            and not (rec.shaman and runtime.sh) then
             return
         end
         if runtime.cutoffReached and not dmgAmt then return end
@@ -2583,8 +2719,19 @@ local config, active, lastSnap = nil, false, nil
         local relT, stamp
 
         local wantMeter = ns.Trashed.Wants(rec.kind)
-        if isShieldAura and wantMeter and ns.Trashed.ShieldAura then
-            ns.Trashed.ShieldAura(nowC, subEvent, srcGUID, srcName, srcFlags, dstGUID, a9, a10)
+        if wantMeter and ready and not runtime.cutoffReached then
+            if isShieldAura and ns.Trashed.ShieldAura then
+                ns.Trashed.ShieldAura(nowC, subEvent, srcGUID, srcName, srcFlags, dstGUID, a9, a10)
+            end
+            if wantAura then
+                ns.Trashed.Aura(rec, nowC, subEvent, playerGUID, srcGUID, srcName, srcFlags, dstGUID, dstName, dstFlags, a9, a10, a12, runtime.sessionStartClock, a13)
+            end
+            if wantCast then
+                ns.Trashed.Cast(rec, nowC, playerGUID, srcGUID, srcName, srcFlags, dstGUID, dstName, dstFlags, a9, a10, runtime.sessionStartClock)
+            end
+            if healing and not toFriendlyDst and ns.Trashed.EnemyHeal and amount and amount > 0 then
+                ns.Trashed.EnemyHeal(nowC, dstGUID, amount)
+            end
         end
         local metered = not runtime.cutoffReached and (summon or ready and (amount or missed or prevented or utility
             or deathEv)) and wantMeter
@@ -2594,31 +2741,48 @@ local config, active, lastSnap = nil, false, nil
                 ns.Trashed.Death(rec, nowC, dstGUID, dstName, dstFlags)
             end
             local id, spell, excess, crit, school = a9, a10, a13, a18
-            if subEvent == "SWING_DAMAGE" or subEvent == "SWING_MISSED" then
+            if subEvent == "SWING_DAMAGE" then
                 id, spell, excess, crit, school = 1, "Melee", a10, a15, tonumber(a11) or 1
-            elseif environmental or subEvent == "ENVIRONMENTAL_MISSED" then
+                cleuExtra.glancing = (a16 == true or a16 == 1)
+                cleuExtra.crushing = (a17 == true or a17 == 1)
+            elseif subEvent == "SWING_MISSED" then
+                id, spell, excess, crit, school = 1, "Melee", nil, nil, 1
+                cleuExtra.glancing, cleuExtra.crushing = nil, nil
+            elseif environmental then
                 spell, excess, crit, school = a9, a11, a16, tonumber(a12)
+                cleuExtra.glancing, cleuExtra.crushing = nil, nil
+            elseif subEvent == "ENVIRONMENTAL_MISSED" then
+                spell, excess, crit, school = a9, nil, nil, nil
+                cleuExtra.glancing, cleuExtra.crushing = nil, nil
+            elseif isMissEvent then
+                excess, crit, school = nil, nil, tonumber(a11)
+                cleuExtra.glancing, cleuExtra.crushing = nil, nil
             elseif healing then
-                crit, school, absorbed = a15, tonumber(a11), tonumber(a14)
+                crit, school, absorbed = a15, tonumber(a11), cleuCache.UnwrapAux(a14)
+                cleuExtra.glancing, cleuExtra.crushing = nil, nil
             elseif dmgAmt then
                 -- The damage school can differ from the casting school.
                 school = tonumber(a14)
                 if not school or school == 0 then school = tonumber(a11) end
+                cleuExtra.glancing = (a19 == true or a19 == 1)
+                cleuExtra.crushing = (a20 == true or a20 == 1)
+            else
+                cleuExtra.glancing, cleuExtra.crushing = nil, nil
             end
             personal = ns.Trashed.Event(rec, nowC, runtime.combatStartClock, playerGUID, subEvent,
                 srcGUID, srcName, srcFlags, dstGUID, dstName, dstFlags, id, spell, amount, excess, crit, healing, school,
-                runtime.sessionStartClock, ts, resisted, blocked, absorbed, utility and a12, utility and a13, runtime.lastStatScalars, missType)
+                runtime.sessionStartClock, ts, resisted, blocked, absorbed, utility and a12, utility and a13, runtime.lastStatScalars, missType, cleuExtra)
         elseif isProcSig and wantMeter then
-            ns.Trashed.ProcSignal(a9, a10, ts, subEvent == "SPELL_CAST_SUCCESS" and "casts" or "auras", nowC - runtime.sessionStartClock)
+            ns.Trashed.ProcSignal(a9, a10, ts, isCastSuccess and "casts" or "auras", nowC - runtime.sessionStartClock)
         end
         if dmgAmt and dmgAmt > 0 and rec.damageTotals then
             local fromPlayerDmg = (playerGUID ~= nil and srcGUID == playerGUID)
             if not metered then
                 local wolves = runtime.sh and runtime.sh.wolvesByGuid
                 local owned = (wolves and wolves[srcGUID]) or (HasFlag(srcFlags, 0x0001)
-                    and (HasFlag(srcFlags, 0x1000) or HasFlag(srcFlags, 0x2000)))
-                personal = (fromPlayerDmg or owned) and dstGUID ~= playerGUID and not (wolves and wolves[dstGUID])
-                    and not HasFlag(dstFlags, 0x0010)
+                    and (HasFlag(srcFlags, 0x1000) or HasFlag(srcFlags, 0x2000) or HasFlag(srcFlags, 0x0800)))
+                personal = (fromPlayerDmg or owned) and srcGUID ~= dstGUID and dstGUID ~= playerGUID
+                    and not (wolves and wolves[dstGUID]) and not HasFlag(dstFlags, 0x0010)
             end
             if personal then
                 local dt = rec.damageTotals
@@ -2654,15 +2818,15 @@ local config, active, lastSnap = nil, false, nil
                 local absFarm = a17
                 if subEvent == "SWING_DAMAGE" then absFarm = a14
                 elseif environmental then absFarm = a15 end
-                surv.absorbed = surv.absorbed + (tonumber(absFarm) or 0)
+                surv.absorbed = surv.absorbed + (cleuCache.UnwrapAux(absFarm) or 0)
             -- WoD+ SPELL_ABSORBED fallback for custom servers.
             elseif subEvent == "SPELL_ABSORBED" then
-                surv.absorbed = surv.absorbed + (tonumber(a14) or tonumber(a12) or 0)
+                surv.absorbed = surv.absorbed + (cleuCache.UnwrapAux(a14) or cleuCache.UnwrapAux(a12) or 0)
             elseif healing then
-                local over = math.min(amount or 0, math.max(0, tonumber(a13) or 0))
+                local over = math.min(amount or 0, math.max(0, cleuCache.UnwrapAux(a13) or 0))
                 surv.healingReceived = surv.healingReceived + (amount or 0) - over
                 surv.overhealing = surv.overhealing + over
-                surv.absorbed = surv.absorbed + (tonumber(a14) or 0)
+                surv.absorbed = surv.absorbed + (cleuCache.UnwrapAux(a14) or 0)
             end
         end
 
@@ -2714,7 +2878,7 @@ local config, active, lastSnap = nil, false, nil
             if subEvent == "SWING_DAMAGE" then
                 wolfRec.swings = wolfRec.swings + 1
                 wolfRec.hits = wolfRec.hits + 1
-                wolfRec.damage = wolfRec.damage + (tonumber(a9) or 0)
+                wolfRec.damage = wolfRec.damage + (dmgAmt or 0)
             elseif subEvent == "SWING_MISSED" then
                 wolfRec.swings = wolfRec.swings + 1
                 wolfRec.misses = wolfRec.misses + 1
@@ -2898,7 +3062,7 @@ local config, active, lastSnap = nil, false, nil
             local spellId, spellName = a9, a10
             local low = cleuCache.Lower(spellName)
             local isDamage = (subEvent == "SPELL_DAMAGE")
-            local amt = isDamage and (tonumber(a12) or 0) or 0
+            local amt = isDamage and (dmgAmt or 0) or 0
             local isCrit = isDamage and (a18 == 1 or a18 == true) or false
             local missType = (not isDamage) and tostring(a12 or "MISS") or nil
 
@@ -3031,12 +3195,72 @@ local config, active, lastSnap = nil, false, nil
         end
     end
 
+    local PARTY_TARGET_UNITS = { "party1target", "party2target", "party3target", "party4target" }
+    local RAID_TARGET_UNITS = {}
+    for i = 1, 40 do RAID_TARGET_UNITS[i] = "raid" .. i .. "target" end
+
+    local function CheckRaidMarkUnit(unit)
+        local mark = GetRaidTargetIndex(unit)
+        if mark then
+            local guid = UnitGUID(unit)
+            if guid then ns.Trashed.SetRaidMark(guid, mark) end
+        end
+    end
+
+    local function ScanRaidMarks()
+        if not ns.Trashed.SetRaidMark or type(GetRaidTargetIndex) ~= "function" or type(UnitGUID) ~= "function" then return end
+        CheckRaidMarkUnit("target")
+        CheckRaidMarkUnit("focus")
+        local nRaid = type(GetNumRaidMembers) == "function" and GetNumRaidMembers() or 0
+        if nRaid > 0 then
+            if nRaid > 40 then nRaid = 40 end
+            for i = 1, nRaid do
+                CheckRaidMarkUnit(RAID_TARGET_UNITS[i])
+            end
+        else
+            local nParty = type(GetNumPartyMembers) == "function" and GetNumPartyMembers() or 0
+            if nParty > 4 then nParty = 4 end
+            for i = 1, nParty do
+                CheckRaidMarkUnit(PARTY_TARGET_UNITS[i])
+            end
+        end
+    end
+
+    local function ForwardUnitHealth(rec, unit)
+        if not rec or not runtime or runtime.cutoffReached then return end
+        if not ns.Trashed.Wants(rec.kind) or not ns.Trashed.UnitHealth then return end
+        if type(UnitGUID) ~= "function" then return end
+        local guid = UnitGUID(unit)
+        if not guid then return end
+        if (UnitIsFriend and UnitIsFriend("player", unit)) or (UnitCanAttack and not UnitCanAttack("player", unit)) then return end
+        local cur, max, isOverflow
+        if type(ns.GetRealHealth) == "function" then
+            cur, max, isOverflow = ns.GetRealHealth(unit)
+        else
+            local oh = _G.ProjectEbonhold and _G.ProjectEbonhold.OverflowHealth
+            if type(oh) == "table" and type(oh.GetRealHealth) == "function" then
+                local ok, rCur, rMax, rOv = pcall(oh.GetRealHealth, oh, unit)
+                if ok and type(rCur) == "number" and type(rMax) == "number" and rMax > 0 then
+                    cur, max, isOverflow = rCur, rMax, (rOv == nil) and true or rOv
+                end
+            end
+            if not cur and type(UnitHealth) == "function" and type(UnitHealthMax) == "function" then
+                cur, max, isOverflow = UnitHealth(unit), UnitHealthMax(unit), false
+            end
+        end
+        if type(cur) == "number" and type(max) == "number" and max > 0 then
+            ns.Trashed.UnitHealth(LogNowClock(), guid, cur, max, isOverflow)
+        end
+    end
+
     local SESSION_EVENTS = {
         "COMBAT_LOG_EVENT_UNFILTERED",
         "PARTY_MEMBERS_CHANGED",
         "RAID_ROSTER_UPDATE",
         "UNIT_PET",
         "PLAYER_TARGET_CHANGED",
+        "PLAYER_FOCUS_CHANGED",
+        "RAID_TARGET_UPDATE",
         "UNIT_AURA",
         "UNIT_STATS",
         "UNIT_ATTACK_POWER",
@@ -3164,6 +3388,15 @@ local config, active, lastSnap = nil, false, nil
                     ns.Trashed.Roster()
                 elseif event == "PLAYER_TARGET_CHANGED" then
                     RecordTargetObservation(rec, CaptureTargetInfo())
+                    ScanRaidMarks()
+                    ForwardUnitHealth(rec, "target")
+                elseif event == "PLAYER_FOCUS_CHANGED" then
+                    if ns.Trashed.SetRaidMark and type(GetRaidTargetIndex) == "function" and type(UnitGUID) == "function" then
+                        CheckRaidMarkUnit("focus")
+                    end
+                    ForwardUnitHealth(rec, "focus")
+                elseif event == "RAID_TARGET_UPDATE" then
+                    ScanRaidMarks()
                 elseif event == "UNIT_AURA" then
                     local unit = ...
                     if unit == "player" then
@@ -3196,7 +3429,9 @@ local config, active, lastSnap = nil, false, nil
                     if HydrateIncompleteBuild then HydrateIncompleteBuild(rec) end
                     CheckImbueChanges()
                 elseif event == "PLAYER_REGEN_ENABLED" then
-                    if ns.Trashed.enabled then ns.Trashed.ClosePull(LogNowClock()) end
+                    if ns.Trashed.enabled and not (rec.kind == "trial" and rec.phase == TRIAL_PHASE_RUNNING) then
+                        ns.Trashed.ClosePull(LogNowClock())
+                    end
                     if runtime.combatStartClock then
                         local dur = math.max(0, LogNowClock() - runtime.combatStartClock)
                         runtime.combatStartClock = nil
@@ -3224,8 +3459,18 @@ local config, active, lastSnap = nil, false, nil
                     end
                 elseif event == "UNIT_HEALTH" then
                     local unit = ...
-                    if unit == "player" and rec.farming and type(UnitHealth) == "function" and type(UnitHealthMax) == "function" then
-                        local hp, hpMax = UnitHealth("player"), UnitHealthMax("player")
+                    if unit == "target" or unit == "focus"
+                        or unit == "boss1" or unit == "boss2" or unit == "boss3" or unit == "boss4" then
+                        ForwardUnitHealth(rec, unit)
+                    elseif unit == "player" and rec.farming then
+                        local hp, hpMax
+                        if type(ns.GetRealHealth) == "function" then
+                            hp, hpMax = ns.GetRealHealth("player")
+                        end
+                        if (type(hp) ~= "number" or type(hpMax) ~= "number" or hpMax <= 0)
+                            and type(UnitHealth) == "function" and type(UnitHealthMax) == "function" then
+                            hp, hpMax = UnitHealth("player"), UnitHealthMax("player")
+                        end
                         if type(hp) == "number" and type(hpMax) == "number" and hpMax > 0 then
                             local pct = Round2((hp / hpMax) * 100)
                             local surv = rec.farming.survivability

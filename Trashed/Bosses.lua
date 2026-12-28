@@ -128,7 +128,10 @@ end
 -- Group/event encounters whose Journal name doesn't match the killed NPC name.
 -- "any" = killing the final/shared-HP boss finishes the encounter; "all" = every member must die.
 local BOSS_ENCOUNTER_ALIASES = {
-    ["the seven"] = { any = { "doom'rel" } },
+    ["the seven"] = {
+        any = { "doom'rel" },
+        members = { "anger'rel", "doom'rel", "dope'rel", "gloom'rel", "hate'rel", "seeth'rel", "vile'rel" },
+    },
     ["ring of law"] = { any = { "anub'shiah", "eviscerator", "gorosh the dervish", "grizzle", "hedrum the creeper", "ok'thor the breaker" } },
     ["warchief rend blackhand"] = { any = { "warchief rend blackhand", "rend blackhand" } },
     ["baron rivendare"] = { any = { "baron rivendare", "lord aurius rivendare" } },
@@ -139,7 +142,10 @@ local BOSS_ENCOUNTER_ALIASES = {
     ["the twin emperors"] = { any = { "emperor vek'lor", "emperor vek'nilash" } },
     ["opera event"] = { any = { "the big bad wolf", "julianne", "romulo", "the crone" } },
     ["opera hall"] = { any = { "the big bad wolf", "julianne", "romulo", "the crone" } },
-    ["reliquary of souls"] = { any = { "essence of anger" } },
+    ["reliquary of souls"] = {
+        any = { "essence of anger" },
+        members = { "essence of suffering", "essence of desire", "essence of anger" },
+    },
     ["the illidari council"] = { any = { "gathios the shatterer", "high nethermancer zerevor", "lady malande", "veras darkshadow" } },
     ["illidari council"] = { any = { "gathios the shatterer", "high nethermancer zerevor", "lady malande", "veras darkshadow" } },
     ["kalecgos"] = { any = { "sathrovarr the corruptor", "kalecgos" } },
@@ -149,8 +155,14 @@ local BOSS_ENCOUNTER_ALIASES = {
     ["four horsemen"] = { all = { "thane korth'azz", "lady blaumeux", "sir zeliek", "baron rivendare" } },
     ["assembly of iron"] = { all = { "steelbreaker", "runemaster molgeim", "stormcaller brundir" } },
     ["the iron council"] = { all = { "steelbreaker", "runemaster molgeim", "stormcaller brundir" } },
-    ["beasts of northrend"] = { any = { "icehowl" } },
-    ["the beasts of northrend"] = { any = { "icehowl" } },
+    ["beasts of northrend"] = {
+        any = { "icehowl" },
+        members = { "gormok the impaler", "acidmaw", "dreadscale", "icehowl" },
+    },
+    ["the beasts of northrend"] = {
+        any = { "icehowl" },
+        members = { "gormok the impaler", "acidmaw", "dreadscale", "icehowl" },
+    },
     ["twin val'kyr"] = { any = { "fjola lightbane", "eydis darkbane" } },
     ["the twin val'kyr"] = { any = { "fjola lightbane", "eydis darkbane" } },
     ["blood prince council"] = { any = { "prince valanar", "prince keleseth", "prince taldaram" } },
@@ -234,23 +246,24 @@ function Bosses.MeterBoss(rec, name, guid)
         inst = FindFallbackRaid(rec.zone)
     end
     if inst and #inst.bosses > 0 then
-        if inst.map == 608 and PRISONERS[norm] then return name end
+        if inst.map == 608 and PRISONERS[norm] then return name, true end
         for _, boss in ipairs(inst.bosses) do
             local label = NormalizeName(boss.name)
-            if BossNameMatches(norm, canon, label, true) then return boss.name end
+            if BossNameMatches(norm, canon, label, true) then return boss.name, true end
             local alias = BOSS_ENCOUNTER_ALIASES[label]
-            local parts = alias and (alias.any or alias.all) or SplitBossParts(label)
+            local parts = alias and (alias.members or alias.any or alias.all) or SplitBossParts(label)
             if alias or #parts > 1 then
                 for _, part in ipairs(parts) do
-                    if BossNameMatches(norm, canon, part) then return boss.name end
+                    if BossNameMatches(norm, canon, part) then return boss.name, true end
                 end
             end
         end
         -- Scaled trash can have a skull too. A populated journal takes precedence.
-        return
+        return nil, true
     end
     -- Without a journal, keep an already identified historical boss (no GUID).
-    if not guid or (UnitGUID and UnitGUID("target") == guid and UnitClassification("target") == "worldboss") then return name end
+    if not guid or (UnitGUID and UnitGUID("target") == guid and UnitClassification("target") == "worldboss") then return name, true end
+    return nil, false
 end
 
 -- A single dead member of a council is not a kill. Meter attempts are independent
@@ -258,7 +271,14 @@ end
 function Bosses.MeterBossComplete(name, killed)
     local label = NormalizeName(name)
     local alias = BOSS_ENCOUNTER_ALIASES[label]
-    if alias and alias.any then return true end
+    if alias and alias.any then
+        for _, part in ipairs(alias.any) do
+            for dead in pairs(killed) do
+                if BossNameMatches(NormalizeName(dead), CanonBossName(dead), part) then return true end
+            end
+        end
+        return false
+    end
     local parts = alias and alias.all or SplitBossParts(label)
     if #parts <= 1 then return true end
     for _, part in ipairs(parts) do

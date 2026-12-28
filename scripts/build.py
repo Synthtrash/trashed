@@ -22,6 +22,8 @@ SAFE_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 LUAC_LIMITS_RE = re.compile(r"(\d+)\s+slots?,\s+(\d+)\s+upvalues?,\s+(\d+)\s+locals?")
 LUAC_FUNC_RE = re.compile(r"^(main|function)\s+<(.+:\d+,\d+)>")
 GSET_RE = re.compile(r'^\d+\s+(?:=>\s+)?GSET\s+\d+\s+\d+\s+;\s+"([^"]+)"')
+ANIM_GROUP_RE = re.compile(r"\bCreateAnimationGroup\b")
+TERNARY_TRAP_RE = re.compile(r"\band\s+(?:nil|false)\s+or\b")
 
 ALLOWED_GLOBALS = frozenset({
     "TrashedDB",
@@ -143,6 +145,8 @@ def run_check() -> tuple[str, list[str]]:
             ["luac5.1", "-l", "-p", str(lua_file)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         if proc.returncode != 0:
@@ -172,6 +176,8 @@ def run_check() -> tuple[str, list[str]]:
             ["luajit", "-bl", str(lua_file)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         if jit.returncode != 0:
@@ -183,6 +189,13 @@ def run_check() -> tuple[str, list[str]]:
                     sym = gm.group(1)
                     if not is_allowed_global(sym):
                         errors.append(f"{rel}: accidental global write (GSET) to {sym!r}")
+
+        # 3. Static hard-limitation invariants (WoW 3.3.5a #132 crash & Lua 5.1 ternary traps).
+        src_text = lua_file.read_text(encoding="utf-8", errors="replace")
+        if ANIM_GROUP_RE.search(src_text):
+            errors.append(f"{rel}: forbidden CreateAnimationGroup usage (WoW 3.3.5a #132 crash)")
+        if TERNARY_TRAP_RE.search(src_text):
+            errors.append(f"{rel}: forbidden Lua 5.1 'and nil/false or' ternary trap")
 
     if not errors:
         print(

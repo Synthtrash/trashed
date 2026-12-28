@@ -19,40 +19,381 @@ local function Flag(flags, bitValue)
     return floor(flags / bitValue) % 2 == 1
 end
 
--- WotLK 3.3.5a absorb shield spell IDs + lowercased name fallback (any rank).
-local ABSORB_SHIELD_IDS = {
-    -- Power Word: Shield
-    [17] = true, [592] = true, [600] = true, [3747] = true, [6065] = true, [6066] = true,
-    [10898] = true, [10899] = true, [10900] = true, [10901] = true,
-    [25217] = true, [25218] = true, [48065] = true, [48066] = true,
-    -- Divine Aegis, Sacred Shield, Val'anyr (Protection of Ancient Kings)
-    [47753] = true, [58597] = true, [64413] = true,
-    -- Ice Barrier
-    [11426] = true, [13031] = true, [13032] = true, [13033] = true,
-    [27134] = true, [33405] = true, [43038] = true, [43039] = true,
-    -- Mana Shield
-    [1463] = true, [8494] = true, [8495] = true, [10191] = true,
-    [10192] = true, [10193] = true, [27131] = true, [43020] = true,
-    -- Fire Ward, Frost Ward, Shadow Ward
-    [543] = true, [43010] = true,
-    [6143] = true, [43012] = true,
-    [6229] = true, [47891] = true,
-    -- Sacrifice (Voidwalker), Anti-Magic Shell
-    [7812] = true, [47986] = true, [48707] = true,
+-- WotLK 3.3.5a absorb shield catalog with TrinityCore priority (lower consumed first),
+-- school bitmask (nil = all schools), and default duration in seconds.
+local Catalog = {}
+local Extra = {
+    CAP_INT32 = 2147483000,
+    CAP_UINT32 = 4294967000,
+    MAX_SPAN_AURAS = 64,
+    MAX_SPAN_PAIRS = 128,
+    sessionStart = nil,
+    raidMarks = {},
+    openDebuffs = {},
+    openGroupBuffs = {},
+    openBuffSpans = {},
+    openDebuffSpans = {},
+    realHpLogged = {},
+    destDebuffs = {},
+    debuffCache = {},
+    debuffNames = nil,
 }
-local ABSORB_SHIELD_NAMES = {
-    ["power word: shield"] = true,
-    ["divine aegis"] = true,
-    ["sacred shield"] = true,
-    ["protection of ancient kings"] = true,
-    ["ice barrier"] = true,
-    ["mana shield"] = true,
-    ["fire ward"] = true,
-    ["frost ward"] = true,
-    ["shadow ward"] = true,
-    ["sacrifice"] = true,
-    ["anti-magic shell"] = true,
-}
+do
+    local shields = {}
+    local function reg(prio, dur, school, ...)
+        for i = 1, select("#", ...) do
+            shields[select(i, ...)] = { prio = prio, dur = dur, school = school }
+        end
+    end
+    -- Priority 1: school-specific wards/shields (only match when school bitmask overlaps)
+    reg(1, 30, 0x04, 543, 8457, 8458, 10223, 10225, 27128, 43010) -- Fire Ward
+    reg(1, 30, 0x10, 6143, 8461, 8462, 10177, 28609, 32796, 43012) -- Frost Ward
+    reg(1, 30, 0x20, 6229, 11739, 11740, 28610, 47890, 47891) -- Shadow Ward
+    reg(1, 5, 0x7E, 48707) -- Anti-Magic Shell
+    reg(1, 10, 0x7E, 51052) -- Anti-Magic Zone
+    reg(1, 120, 0x04, 7233, 17543, 28511, 53911) -- Fire Protection Potion
+    reg(1, 120, 0x10, 7239, 17544, 28512, 53913) -- Frost Protection Potion
+    reg(1, 120, 0x08, 7254, 17546, 28513, 53914) -- Nature Protection Potion
+    reg(1, 120, 0x20, 7242, 17548, 28515, 53915) -- Shadow Protection Potion
+    reg(1, 120, 0x40, 17549, 28536, 53910) -- Arcane Protection Potion
+    reg(1, 120, 0x02, 7245, 17545, 28537) -- Holy Protection Potion
+    -- Priority 2: proc/short shields
+    reg(2, 6, nil, 58597) -- Sacred Shield
+    reg(2, 15, nil, 64413) -- Val'anyr Blessing of Ancient Kings
+    reg(2, 12, nil, 47753) -- Divine Aegis
+    reg(2, 10, 0x01, 62606) -- Savage Defense (physical)
+    -- Priority 3: primary cast shields & trinket absorbs
+    reg(3, 30, nil, 17, 592, 600, 3747, 6065, 6066, 10898, 10899, 10900, 10901, 25217, 25218, 48065, 48066) -- Power Word: Shield
+    reg(3, 60, nil, 11426, 13031, 13032, 13033, 27134, 33405, 43038, 43039) -- Ice Barrier
+    reg(3, 30, nil, 7812, 19438, 19440, 19441, 19442, 19443, 27273, 47985, 47986) -- Sacrifice (Voidwalker)
+    reg(3, 60, nil, 1463, 8494, 8495, 10191, 10192, 10193, 27131, 43020) -- Mana Shield
+    reg(3, 30, nil, 65011, 71586, 64763, 67694, 71638) -- Scarab Brooch, Corroded Skeleton Key, Seed of Budding Carnage, etc.
+    Catalog.shields = shields
+    Catalog.shieldBlocklist = { [53601] = true } -- Paladin Sacred Shield 30s non-absorb aura sharing name with 58597
+
+    Catalog.shieldNames = {
+        ["power word: shield"] = { prio = 3, dur = 30 },
+        ["power word: barrier"] = { prio = 3, dur = 10 },
+        ["divine aegis"] = { prio = 2, dur = 12 },
+        ["sacred shield"] = { prio = 2, dur = 6 },
+        ["protection of ancient kings"] = { prio = 2, dur = 15 },
+        ["blessing of ancient kings"] = { prio = 2, dur = 15 },
+        ["savage defense"] = { prio = 2, dur = 10, school = 0x01 },
+        ["ice barrier"] = { prio = 3, dur = 60 },
+        ["mana shield"] = { prio = 3, dur = 60 },
+        ["fire ward"] = { prio = 1, dur = 30, school = 0x04 },
+        ["frost ward"] = { prio = 1, dur = 30, school = 0x10 },
+        ["shadow ward"] = { prio = 1, dur = 30, school = 0x20 },
+        ["sacrifice"] = { prio = 3, dur = 30 },
+        ["soul ward"] = { prio = 3, dur = 30 },
+        ["anti-magic shell"] = { prio = 1, dur = 5, school = 0x7E },
+        ["anti-magic zone"] = { prio = 1, dur = 10, school = 0x7E },
+        ["fire protection"] = { prio = 1, dur = 120, school = 0x04 },
+        ["frost protection"] = { prio = 1, dur = 120, school = 0x10 },
+        ["nature protection"] = { prio = 1, dur = 120, school = 0x08 },
+        ["shadow protection"] = { prio = 1, dur = 120, school = 0x20 },
+        ["arcane protection"] = { prio = 1, dur = 120, school = 0x40 },
+        ["holy protection"] = { prio = 1, dur = 120, school = 0x02 },
+        ["hardened skin"] = { prio = 3, dur = 10 },
+    }
+
+    local cooldowns = {}
+    for _, cid in ipairs({
+        871, 12975, 48792, 55233, 48707, 51052, 61336, 22812, 22842,
+        498, 642, 6940, 10278, 1038, 31821, 64205, 33206, 47788,
+        64843, 64901, 47585, 31224, 26669, 19263, 45438, 30823,
+        32182, 2825, 29166, 48447, 48477, 47883, 42650, 34477, 57934, 48788,
+    }) do cooldowns[cid] = true end
+    Catalog.cooldowns = cooldowns
+
+    local potions = {}
+    for _, pid in ipairs({
+        53908, 53909, 53762, 43186, 43185, 53750, 28507, 28508, 28515, 28494, 28506, 6615,
+        47874, 47875, 47876, 47877, 27235, 27236, 27237,
+    }) do potions[pid] = true end
+    Catalog.potions = potions
+end
+
+function Catalog.SchoolOverlap(a, b)
+    if not b or b == 0 then return true end
+    if not a or a == 0 then return false end
+    if band then return band(a, b) ~= 0 end
+    local x, y = a, b
+    while x > 0 and y > 0 do
+        if (x % 2 == 1) and (y % 2 == 1) then return true end
+        x = floor(x / 2)
+        y = floor(y / 2)
+    end
+    return false
+end
+
+function Extra.CountKeys(t)
+    local n = 0
+    for _ in pairs(t) do n = n + 1 end
+    return n
+end
+
+function Extra.IsCapHit(raw)
+    return type(raw) == "number" and ((raw >= Extra.CAP_INT32 and raw <= 2147483647) or (raw >= Extra.CAP_UINT32 and raw <= 4294967295))
+end
+
+function Extra.ResetTransient()
+    Extra.sessionStart = nil
+    Extra.openDebuffs = {}
+    Extra.openGroupBuffs = {}
+    Extra.openBuffSpans = {}
+    Extra.openDebuffSpans = {}
+    Extra.realHpLogged = {}
+    Extra.destDebuffs = {}
+    Extra.debuffCache = {}
+    Extra.debuffNames = nil
+end
+
+function Extra.Round2(v)
+    return max(0, floor(v * 100 + 0.5) / 100)
+end
+
+function Extra.RelT(now)
+    if type(Extra.sessionStart) ~= "number" then return nil end
+    local t = now or (GetTime and GetTime() or 0)
+    return max(0, t - Extra.sessionStart)
+end
+
+function Extra.AppendSpan(map, id, s, e, maxAuras, maxPairs)
+    if not map or id == nil or type(s) ~= "number" or type(e) ~= "number" then return end
+    if s ~= s or e ~= e or s == math.huge or e == math.huge then return end
+    maxAuras = maxAuras or Extra.MAX_SPAN_AURAS
+    maxPairs = maxPairs or Extra.MAX_SPAN_PAIRS
+    local rs = Extra.Round2(s)
+    local re = max(rs, Extra.Round2(e))
+    local arr = map[id]
+    if arr then
+        local n = #arr
+        if n >= 2 and rs <= arr[n] + 0.01 then
+            if re > arr[n] then arr[n] = re end
+        elseif n < maxPairs * 2 then
+            arr[n + 1] = rs
+            arr[n + 2] = re
+        end
+    else
+        if Extra.CountKeys(map) >= maxAuras then return end
+        map[id] = { rs, re }
+    end
+end
+
+function Extra.OpenDebuffSpan(id, dName, dest, cKey, startT)
+    if not pull or id == nil or not dest or not startT then return end
+    local open = Extra.openDebuffSpans
+    local st = open[id]
+    if not st then
+        if Extra.CountKeys(open) >= 128 then return end
+        st = { startT = startT, dests = {}, count = 0 }
+        open[id] = st
+    end
+    local cmap = st.dests[dest]
+    if not cmap then cmap = {}; st.dests[dest] = cmap end
+    if not cmap[cKey] then
+        cmap[cKey] = true
+        st.count = (st.count or 0) + 1
+    end
+    if run and dName then
+        run.debuffNames = run.debuffNames or {}
+        if not run.debuffNames[id] and Extra.CountKeys(run.debuffNames) < 512 then
+            run.debuffNames[id] = dName
+        end
+    end
+end
+
+function Extra.CloseDebuffSpan(id, dest, cKey, now)
+    local open = Extra.openDebuffSpans
+    local st = open[id]
+    local cmap = st and st.dests and st.dests[dest]
+    if not cmap or not cmap[cKey] then return end
+    cmap[cKey] = nil
+    if not next(cmap) then st.dests[dest] = nil end
+    st.count = (st.count or 1) - 1
+    if st.count <= 0 then
+        local endT = pull and Extra.RelT(now) or nil
+        if endT and pull then
+            pull.debuffSpans = pull.debuffSpans or {}
+            Extra.AppendSpan(pull.debuffSpans, id, st.startT, endT, Extra.MAX_SPAN_AURAS, Extra.MAX_SPAN_PAIRS)
+        end
+        open[id] = nil
+    end
+end
+
+function Extra.SetLastHp(guid, cur, maxHp, overflow, now)
+    local cache = Extra.lastKnownHp
+    if not cache then cache = {}; Extra.lastKnownHp = cache end
+    local prev = cache[guid]
+    if not prev and Extra.CountKeys(cache) >= 32 then
+        local oldestK, oldestAt
+        for k, v in pairs(cache) do
+            local vat = v.at or 0
+            if not oldestAt or vat < oldestAt then oldestK, oldestAt = k, vat end
+        end
+        if oldestK then cache[oldestK] = nil end
+    end
+    cache[guid] = { cur = cur, max = maxHp, overflow = overflow or false, at = now or 0 }
+end
+
+function Extra.RebuildDebuffNames(trace)
+    if not trace or not trace.debuffs then
+        Extra.debuffNames = nil
+        return
+    end
+    local map = {}
+    for i, label in ipairs(trace.debuffs) do
+        if type(label) == "string" then map[label] = i end
+    end
+    Extra.debuffNames = map
+end
+
+function Extra.TargetByKey(dest, destFlags, toMe)
+    if owners and owners[dest] then return owners[dest] end
+    if not toMe and destFlags and (Flag(destFlags, 0x1000) or Flag(destFlags, 0x2000) or (Flag(destFlags, 0x800) and Flag(destFlags, 0x1))) then
+        return "pet:taken"
+    end
+    return dest
+end
+
+function Extra.EnsureFromSource(sources, name, class)
+    local key = "from:" .. name
+    if sources[key] then return key end
+    local count = 0
+    for k in pairs(sources) do
+        if type(k) == "string" and k:sub(1, 5) == "from:" then
+            count = count + 1
+            if count >= 200 then
+                key = "from:Other"
+                if not sources[key] then sources[key] = { name = "Other" } end
+                return key
+            end
+        end
+    end
+    sources[key] = { name = name, classToken = class }
+    return key
+end
+
+function Extra.BumpNestedCount(scope, field, actorKey, spellId, actorCap, spellCap)
+    local map = scope[field]
+    if not map then map = {}; scope[field] = map end
+    local inner = map[actorKey]
+    if not inner then
+        if Extra.CountKeys(map) >= actorCap then return end
+        inner = {}; map[actorKey] = inner
+    end
+    if not inner[spellId] and Extra.CountKeys(inner) >= spellCap then return end
+    inner[spellId] = (inner[spellId] or 0) + 1
+end
+
+function Extra.CloseEntry(entry, now)
+    if entry and entry.since then
+        local dt = now - entry.since
+        if dt > 0 then entry.secs = (entry.secs or 0) + dt end
+        entry.since = nil
+    end
+end
+
+function Extra.CloseAuras(now)
+    local endT = pull and Extra.RelT(now) or nil
+    for id, st in pairs(Extra.openDebuffs) do
+        Extra.CloseEntry(st.pullEntry, now)
+        Extra.CloseEntry(st.runEntry, now)
+        Extra.openDebuffs[id] = nil
+    end
+    for id, st in pairs(Extra.openDebuffSpans) do
+        if endT and pull then
+            pull.debuffSpans = pull.debuffSpans or {}
+            Extra.AppendSpan(pull.debuffSpans, id, st.startT, endT, Extra.MAX_SPAN_AURAS, Extra.MAX_SPAN_PAIRS)
+        end
+        Extra.openDebuffSpans[id] = nil
+    end
+    for dest, map in pairs(Extra.openGroupBuffs) do
+        for id, st in pairs(map) do
+            Extra.CloseEntry(st.pullEntry, now)
+            Extra.CloseEntry(st.runEntry, now)
+            map[id] = nil
+        end
+        Extra.openGroupBuffs[dest] = nil
+    end
+    Extra.destDebuffs = {}
+    Extra.debuffCache = {}
+    Extra.realHpLogged = {}
+end
+
+function Extra.CloseAurasForDest(dest, now)
+    if not dest then return end
+    local endT = pull and Extra.RelT(now) or nil
+    Extra.destDebuffs[dest] = nil
+    Extra.debuffCache[dest] = nil
+    for id, st in pairs(Extra.openDebuffs) do
+        local cmap = st.dests and st.dests[dest]
+        if cmap then
+            local removed = Extra.CountKeys(cmap)
+            st.dests[dest] = nil
+            st.count = (st.count or removed) - removed
+            if st.count <= 0 then
+                Extra.CloseEntry(st.pullEntry, now)
+                Extra.CloseEntry(st.runEntry, now)
+                Extra.openDebuffs[id] = nil
+            end
+        end
+    end
+    for id, st in pairs(Extra.openDebuffSpans) do
+        local cmap = st.dests and st.dests[dest]
+        if cmap then
+            local removed = Extra.CountKeys(cmap)
+            st.dests[dest] = nil
+            st.count = (st.count or removed) - removed
+            if st.count <= 0 then
+                if endT and pull then
+                    pull.debuffSpans = pull.debuffSpans or {}
+                    Extra.AppendSpan(pull.debuffSpans, id, st.startT, endT, Extra.MAX_SPAN_AURAS, Extra.MAX_SPAN_PAIRS)
+                end
+                Extra.openDebuffSpans[id] = nil
+            end
+        end
+    end
+    local gmap = Extra.openGroupBuffs[dest]
+    if gmap then
+        for id, st in pairs(gmap) do
+            Extra.CloseEntry(st.pullEntry, now)
+            Extra.CloseEntry(st.runEntry, now)
+            gmap[id] = nil
+        end
+        Extra.openGroupBuffs[dest] = nil
+    end
+end
+
+function Extra.EnsureDebuff(scope, id, spell, key)
+    local map = scope.debuffs
+    if not map then map = {}; scope.debuffs = map end
+    local entry = map[id]
+    if not entry then
+        if Extra.CountKeys(map) >= 48 then return nil end
+        entry = { name = spell or tostring(id), src = key, apps = 0, secs = 0 }
+        map[id] = entry
+    end
+    return entry
+end
+
+function Extra.EnsureGroupBuff(scope, dest, id, spell)
+    local outer = scope.groupBuffs
+    if not outer then outer = {}; scope.groupBuffs = outer end
+    local map = outer[dest]
+    if not map then
+        if Extra.CountKeys(outer) >= 40 then return nil end
+        map = {}; outer[dest] = map
+    end
+    local entry = map[id]
+    if not entry then
+        if Extra.CountKeys(map) >= 24 then return nil end
+        entry = { name = spell or tostring(id), apps = 0, secs = 0 }
+        map[id] = entry
+    end
+    return entry
+end
 
 -- Damage children whose IDs differ from the learned spell. Never classify a stock spell by
 -- name alone (e.g. Mage Fire Blast vs 155100), or infer the trigger of a native follow-up.
@@ -121,6 +462,16 @@ local function Origin(id, name)
     return "Other"
 end
 
+function Extra.EnsureSpell(spells, id, spellName)
+    if not spells then return nil end
+    local s = spells[id]
+    if s then return s end
+    if Extra.CountKeys(spells) >= 512 then return nil end
+    s = { name = spellName or tostring(id), kind = Origin(id, spellName) }
+    spells[id] = s
+    return s
+end
+
 local function TargetGroup(name)
     return {name = name, raw = 0, effective = 0, seconds = 0, victims = {}}
 end
@@ -148,7 +499,7 @@ local function TouchActive(segment, key, now)
     end
 end
 
-local function Add(segment, key, id, raw, effective, crit, school, now)
+local function Add(segment, key, id, raw, effective, crit, school, now, glancing, crushing, isCap)
     segment.raw = segment.raw + raw
     segment.effective = segment.effective + effective
     local actor = segment.actors[key]
@@ -178,9 +529,55 @@ local function Add(segment, key, id, raw, effective, crit, school, now)
     spell.raw = spell.raw + raw
     spell.effective = spell.effective + effective
     spell.hits = spell.hits + 1
-    if crit then spell.crits = spell.crits + 1 end
+    if crit then
+        spell.crits = spell.crits + 1
+        spell.cHits = (spell.cHits or 0) + 1
+        spell.cSum = (spell.cSum or 0) + raw
+        if raw > 0 then spell.cMin = spell.cMin and min(spell.cMin, raw) or raw end
+        spell.cMax = max(spell.cMax or 0, raw)
+    else
+        spell.nHits = (spell.nHits or 0) + 1
+        spell.nSum = (spell.nSum or 0) + raw
+        if raw > 0 then spell.nMin = spell.nMin and min(spell.nMin, raw) or raw end
+        spell.nMax = max(spell.nMax or 0, raw)
+    end
+    if raw > 0 then spell.min = spell.min and min(spell.min, raw) or raw end
+    spell.max = max(spell.max or 0, raw)
     spell.maxRaw = max(spell.maxRaw, raw)
     spell.maxEffective = max(spell.maxEffective, effective)
+    if glancing then spell.glancing = (spell.glancing or 0) + 1 end
+    if crushing then spell.crushing = (spell.crushing or 0) + 1 end
+    if isCap then
+        spell.capHits = (spell.capHits or 0) + 1
+        actor.capHits = (actor.capHits or 0) + 1
+        segment.capHits = (segment.capHits or 0) + 1
+    end
+end
+
+function Extra.RecordEnemySpell(scope, id, spell, school, dest, raw, effective)
+    if not scope or not dest or not raw or raw <= 0 then return end
+    local es = scope.enemySpells
+    if not es then es = {}; scope.enemySpells = es end
+    local entry = es[id]
+    if not entry then
+        if Extra.CountKeys(es) >= 40 then return end
+        entry = { name = spell or "Unknown", school = school, raw = 0, effective = 0, hits = 0, victims = {} }
+        es[id] = entry
+    end
+    entry.school = MergeSchool(entry.school, school)
+    entry.raw = entry.raw + raw
+    entry.effective = entry.effective + effective
+    entry.hits = entry.hits + 1
+    local v = entry.victims[dest]
+    if not v then
+        if Extra.CountKeys(entry.victims) >= 40 then return end
+        v = { raw = 0, effective = 0, hits = 0, max = 0 }
+        entry.victims[dest] = v
+    end
+    v.raw = v.raw + raw
+    v.effective = v.effective + effective
+    v.hits = v.hits + 1
+    v.max = max(v.max, raw)
 end
 
 local function AddAbsorb(segment, key, id, amount)
@@ -197,9 +594,10 @@ end
 function Meter.ActorActiveSeconds(part, key, fallbackSec)
     if part and key then
         local a = part.active and part.active[key]
-        if a and a.sec ~= nil then return max(1, a.sec) end
         local actor = part.actors and part.actors[key]
-        if actor and actor.activeSec ~= nil then return max(1, actor.activeSec) end
+        if (a and a.sec ~= nil) or (actor and actor.activeSec ~= nil) then
+            return max(1, max(a and a.sec or 0, actor and actor.activeSec or 0))
+        end
     end
     return fallbackSec
 end
@@ -224,13 +622,37 @@ end
 -- Each encounter starts at zero. A run shares one sample budget.
 local MAX_SAMPLES = 512
 local channels = {"damage", "taken", "healing", "received"}
-local function Accumulate(bin, field, raw, effective, peak, id, source, at, crit)
+local function MergeSpellMap(dst, src)
+    if not src then return dst end
+    dst = dst or {}
+    for sid, v in pairs(src) do dst[sid] = (dst[sid] or 0) + v end
+    return dst
+end
+
+local function Accumulate(bin, field, raw, effective, peak, id, source, at, crit, spEff, spOver, spRawLegacy)
     local a = bin[field]
     if not a then
-        bin[field] = {raw, effective, peak, id, source, at, crit}
+        a = {raw, effective, peak, id, source, at, crit}
+        bin[field] = a
     else
         a[1], a[2] = a[1] + raw, a[2] + effective
         if peak > a[3] then a[3], a[4], a[5], a[6], a[7] = peak, id, source, at, crit end
+    end
+    if spEff or spOver or spRawLegacy then
+        if spEff then a.sp = MergeSpellMap(a.sp, spEff) end
+        if spOver then a.spO = MergeSpellMap(a.spO, spOver) end
+        if spRawLegacy then a.spR = MergeSpellMap(a.spR, spRawLegacy) end
+    elseif id then
+        local eff = effective or 0
+        local r = raw or 0
+        if eff > 0 then
+            a.sp = a.sp or {}
+            a.sp[id] = (a.sp[id] or 0) + eff
+        end
+        if r > eff then
+            a.spO = a.spO or {}
+            a.spO[id] = (a.spO[id] or 0) + (r - eff)
+        end
     end
 end
 
@@ -242,7 +664,10 @@ local function Compact(series)
             bin.slot = floor(bin.slot / 2)
             if prev and bin.slot == prev.slot and bin.pull == prev.pull then
                 for _, field in ipairs(channels) do
-                    if bin[field] then Accumulate(prev, field, unpack(bin[field])) end
+                    local bf = bin[field]
+                    if bf then
+                        Accumulate(prev, field, bf[1], bf[2], bf[3], bf[4], bf[5], bf[6], bf[7], bf.sp, bf.spO, bf.spR)
+                    end
                 end
                 prev.meleeStart = prev.meleeStart or bin.meleeStart
                 prev.meleeEnd = bin.meleeEnd or prev.meleeEnd
@@ -258,8 +683,15 @@ end
 
 local function BossName(rec, name, guid)
     if not name then return end
-    if bosses[name] == nil then bosses[name] = ns.Bosses.MeterBoss(rec, name, guid) or false end
-    return bosses[name]
+    local cached = bosses[name]
+    if cached ~= nil then return cached end
+    local res, definite = ns.Bosses.MeterBoss(rec, name, guid)
+    if res then
+        bosses[name] = res
+        return res
+    end
+    if definite then bosses[name] = false end
+    return nil
 end
 
 -- Wrath creature GUIDs encode the NPC ID in hex. Also accept server-specific
@@ -419,7 +851,7 @@ function Meter.RecordInstanceBest(rec)
             best.bossKills = bossKills
             wins[#wins + 1] = "Clear"
         end
-    elseif not best.clearSeconds or clearSec < best.clearSeconds then
+    elseif rec.outcome == "completed" and rec.trial == 3 and (not best.clearSeconds or clearSec < best.clearSeconds) then
         best.clearSeconds = clearSec
         best.seconds = sec
     end
@@ -485,13 +917,15 @@ local function Sample(t, field, key, id, raw, effective, crit, swing)
     end
 end
 
-local function Record(t, field, key, id, raw, effective, crit, school, now, isAbsorb)
+local function Record(t, field, key, id, raw, effective, crit, school, now, isAbsorb, isCap)
     local rc = Channel(run, field)
-    Add(rc, key, id, raw, effective, crit, school, field == "healing" and now or nil)
+    Add(rc, key, id, raw, effective, crit, school, field == "healing" and now or nil, nil, nil, isCap)
+    if field == "healing" then TouchActive(rc, key, now) end
     if isAbsorb then AddAbsorb(rc, key, id, effective) end
     if pull then
         local pc = Channel(pull, field)
-        Add(pc, key, id, raw, effective, crit, school, field == "healing" and now or nil)
+        Add(pc, key, id, raw, effective, crit, school, field == "healing" and now or nil, nil, nil, isCap)
+        if field == "healing" then TouchActive(pc, key, now) end
         if isAbsorb then AddAbsorb(pc, key, id, effective) end
     end
     Sample(t, field, key, id, raw, effective, crit)
@@ -547,6 +981,8 @@ local function Attach(rec, playerGUID)
     owners, deadOwners, targets, bosses, petKeys = {}, {}, {}, {}, {}
     shieldStacks, guidToUnit, lastDeathAt = {}, {}, {}
     effectNames, effectIndex, effectUntil = nil, nil, nil
+    Extra.ResetTransient()
+    Extra.raidMarks = {}
     Meter.Roster()
 end
 
@@ -565,7 +1001,7 @@ local function Source(guid, name, flags)
     local key = petKeys[guid]
     if not key then
         if (run.petCount or 0) >= MAX_PETS then
-            key = "pet:" .. (name or "Pet")
+            key = "pet:" .. tostring(owner or "?") .. ":" .. (name or "Pet")
             petKeys[guid] = key
             if not run.sources[key] then
                 run.sources[key] = { name = name or "Pet", owner = owner }
@@ -580,12 +1016,13 @@ local function Source(guid, name, flags)
     return key, owner
 end
 
-local function IsAbsorbShield(spellId, spellName)
-    if spellId and ABSORB_SHIELD_IDS[spellId] then return true end
-    if type(spellName) == "string" then
-        return ABSORB_SHIELD_NAMES[spellName:lower()] == true
+local function GetShieldDesc(spellId, spellName)
+    if spellId and Catalog.shieldBlocklist[spellId] then return nil end
+    if spellId and Catalog.shields[spellId] then return Catalog.shields[spellId] end
+    if (not spellId or spellId == 0 or spellId >= 100000) and type(spellName) == "string" then
+        return Catalog.shieldNames[spellName:lower()]
     end
-    return false
+    return nil
 end
 
 local function MarkDeadOwner(dest, now)
@@ -597,6 +1034,7 @@ local function MarkDeadOwner(dest, now)
 end
 
 local function TrackActiveHit(key, owner, part, now)
+    TouchActive(run, key, now)
     TouchActive(pull, key, now)
     TouchActive(part, key, now)
     if owner then
@@ -606,14 +1044,18 @@ local function TrackActiveHit(key, owner, part, now)
     end
 end
 
-local function RecordTargetPair(t, dest, key, id, raw, effective, crit, school, now, healing, toMe)
+local function RecordTargetPair(t, dest, key, id, raw, effective, crit, school, now, healing, toMe, isCap, destFlags)
     local field = healing and "received" or "taken"
     local byField = healing and "receivedBy" or "takenBy"
     if toMe then
-        Record(t, field, key, id, raw, effective, crit, school, now)
+        Record(t, field, key, id, raw, effective, crit, school, now, nil, isCap)
     end
-    Add(Channel(run, byField), dest, id, raw, effective, crit, school)
-    Add(Channel(pull, byField), dest, id, raw, effective, crit, school)
+    local byKey = Extra.TargetByKey(dest, destFlags, toMe)
+    if byKey == "pet:taken" and run.sources and not run.sources[byKey] then
+        run.sources[byKey] = { name = "Pets" }
+    end
+    Add(Channel(run, byField), byKey, id, raw, effective, crit, school, nil, nil, nil, isCap)
+    Add(Channel(pull, byField), byKey, id, raw, effective, crit, school, nil, nil, nil, isCap)
     return field
 end
 
@@ -628,33 +1070,54 @@ local function PruneDeadOwners(now)
     end
 end
 
-local function TopShieldCaster(dstGUID, now)
+local function TopShieldCaster(dstGUID, now, school)
     local stack = shieldStacks and shieldStacks[dstGUID]
     if not stack then return nil end
-    for i = #stack, 1, -1 do
+    local best, bestIdx, bestPrio
+    local i = 1
+    while i <= #stack do
         local entry = stack[i]
-        if entry.expires < now then
+        if entry.expires < now or (entry.removedAt and (now - entry.removedAt > 0.15)) then
             table.remove(stack, i)
         else
-            return entry
+            if Catalog.SchoolOverlap(school, entry.school) then
+                local p = entry.prio or 3
+                -- <= so on priority tie, the more recent shield wins.
+                if not best or p <= bestPrio then
+                    best, bestIdx, bestPrio = entry, i, p
+                end
+            end
+            i = i + 1
         end
     end
-    shieldStacks[dstGUID] = nil
-    return nil
+    if #stack == 0 then shieldStacks[dstGUID] = nil end
+    return best, bestIdx
 end
 
 local function CreditShieldAbsorb(t, dest, destFlags, toMe, absNum, school, now)
-    local shield = TopShieldCaster(dest, now)
+    if not run then return end
+    local shield, shieldIdx = TopShieldCaster(dest, now, school)
     if not shield or not shield.casterKey then return end
+    if shield.removedAt ~= nil then
+        local stack = shieldStacks and shieldStacks[dest]
+        if stack and shieldIdx then
+            table.remove(stack, shieldIdx)
+            if #stack == 0 then shieldStacks[dest] = nil end
+        end
+    end
     local shieldCaster, shieldSpellId = shield.casterKey, shield.spellId or 0
-    if not run.spells[shieldSpellId] then run.spells[shieldSpellId] = { name = "Absorb", kind = Origin(shieldSpellId, "Absorb") } end
+    Extra.EnsureSpell(run.spells, shieldSpellId, "Absorb")
     Record(t, "healing", shieldCaster, shieldSpellId, absNum, absNum, false, school, now, true)
     local sOwner = run.sources[shieldCaster] and run.sources[shieldCaster].owner
-    if sOwner then TouchActive(Channel(run, "healing"), sOwner, now); TouchActive(Channel(pull, "healing"), sOwner, now) end
+    if sOwner then
+        TouchActive(Channel(run, "healing"), sOwner, now)
+        if pull then TouchActive(Channel(pull, "healing"), sOwner, now) end
+    end
 end
 
 function Meter.ShieldAura(now, subEvent, srcGUID, srcName, srcFlags, dstGUID, spellId, spellName)
-    if not run or not dstGUID or not IsAbsorbShield(spellId, spellName) then return end
+    local desc = dstGUID and run and GetShieldDesc(spellId, spellName)
+    if not desc then return end
     local id = spellId or 0
     local stack = shieldStacks and shieldStacks[dstGUID]
     if subEvent == "SPELL_AURA_REMOVED" then
@@ -662,13 +1125,13 @@ function Meter.ShieldAura(now, subEvent, srcGUID, srcName, srcFlags, dstGUID, sp
         local casterKey = srcGUID and Source(srcGUID, srcName, srcFlags) or nil
         for i = #stack, 1, -1 do
             local e = stack[i]
-            if (e.spellId == id or (spellName and run.spells[e.spellId] and run.spells[e.spellId].name == spellName))
+            if not e.removedAt
+                and (e.spellId == id or (spellName and run.spells[e.spellId] and run.spells[e.spellId].name == spellName))
                 and (not casterKey or e.casterKey == casterKey) then
-                table.remove(stack, i)
+                e.removedAt = now
                 break
             end
         end
-        if #stack == 0 then shieldStacks[dstGUID] = nil end
         return
     end
     if subEvent ~= "SPELL_AURA_APPLIED" and subEvent ~= "SPELL_AURA_REFRESH" then return end
@@ -679,22 +1142,28 @@ function Meter.ShieldAura(now, subEvent, srcGUID, srcName, srcFlags, dstGUID, sp
         if srcGUID and Flag(srcFlags, 0x400) and GetPlayerInfoByGUID then class = select(2, GetPlayerInfoByGUID(srcGUID)) end
         run.sources[casterKey] = { name = srcName or srcGUID, owner = owner, classToken = class }
     end
-    if id > 0 and not run.spells[id] then
-        run.spells[id] = { name = spellName or "Absorb", kind = Origin(id, spellName) }
+    if id > 0 then
+        Extra.EnsureSpell(run.spells, id, spellName or "Absorb")
     end
     if not shieldStacks then shieldStacks = {} end
     if not stack then stack = {}; shieldStacks[dstGUID] = stack end
     -- Move existing entry for same caster+spell to top and refresh expiry.
     for i = #stack, 1, -1 do
         local e = stack[i]
-        if e.expires < now then
+        if e.expires < now or (e.removedAt and (now - e.removedAt > 0.15)) then
             table.remove(stack, i)
         elseif e.casterKey == casterKey and e.spellId == id then
             table.remove(stack, i)
         end
     end
-    stack[#stack + 1] = { casterKey = casterKey, spellId = id, expires = now + 35 }
-    if #stack > 8 then table.remove(stack, 1) end
+    stack[#stack + 1] = {
+        casterKey = casterKey,
+        spellId = id,
+        prio = desc.prio or 3,
+        school = desc.school,
+        expires = now + (desc.dur or 30),
+    }
+    if #stack > 16 then table.remove(stack, 1) end
 end
 
 -- Zone changes, summons and out-of-combat damage can create a session without a fight.
@@ -776,7 +1245,69 @@ local function Trace(t, field, key, id)
     return e, trace
 end
 
-local function TraceHit(now, t, field, key, id, target, raw, effective, crit, school, event, resisted, blocked, absorbed, stats, direct, missType)
+function Extra.TargetDebuffs(trace, dest)
+    if not trace or not dest then return nil end
+    local cached = Extra.debuffCache[dest]
+    if cached ~= nil then return cached or nil end
+    local dmap = Extra.destDebuffs[dest]
+    if not dmap and UnitGUID and UnitDebuff and UnitGUID("target") == dest then
+        if Extra.CountKeys(Extra.destDebuffs) < 128 then
+            dmap = {}
+            local seedStart = (pull and type(Extra.sessionStart) == "number" and targets and targets[dest] ~= nil)
+                and max(0, pull.startT or 0) or nil
+            local seededIds = seedStart and {} or nil
+            for idx = 1, 40 do
+                local dName, _, _, dCount, _, _, _, unitCaster, _, _, dId = UnitDebuff("target", idx)
+                if not dName then break end
+                if dId then
+                    local cKey = (unitCaster and UnitGUID and UnitGUID(unitCaster)) or "?"
+                    local st = (dCount and dCount > 1) and dCount or 1
+                    local entry = dmap[dId]
+                    if entry then
+                        entry.casters[cKey] = st
+                        if st > entry.stacks then entry.stacks = st end
+                    else
+                        dmap[dId] = { name = dName, stacks = st, casters = { [cKey] = st } }
+                    end
+                    if seedStart and (not Extra.openDebuffSpans[dId] or seededIds[dId]) then
+                        seededIds[dId] = true
+                        Extra.OpenDebuffSpan(dId, dName, dest, cKey, seedStart)
+                    end
+                end
+            end
+            if next(dmap) then Extra.destDebuffs[dest] = dmap else dmap = nil end
+        end
+    end
+    if not dmap or not next(dmap) then
+        Extra.debuffCache[dest] = false
+        return nil
+    end
+    local list = {}
+    for _, info in pairs(dmap) do
+        if info and info.name then
+            list[#list + 1] = info.name .. ((info.stacks or 1) > 1 and (" x" .. info.stacks) or "")
+        end
+    end
+    if #list == 0 then
+        Extra.debuffCache[dest] = false
+        return nil
+    end
+    table.sort(list)
+    local label = table.concat(list, ", ")
+    if not trace.debuffs then trace.debuffs = {} end
+    Extra.debuffNames = Extra.debuffNames or {}
+    local idx = Extra.debuffNames[label]
+    if not idx and #trace.debuffs < 256 then
+        idx = #trace.debuffs + 1
+        trace.debuffs[idx] = label
+        Extra.debuffNames[label] = idx
+    end
+    if not idx then idx = 0 end
+    Extra.debuffCache[dest] = idx
+    return idx
+end
+
+local function TraceHit(now, t, field, key, id, target, raw, effective, crit, school, event, resisted, blocked, absorbed, stats, direct, missType, glancing, crushing, isCap, destGUID)
     local e, trace = Trace(t, field, key, id)
     if not e then return end
     e.raw, e.effective, e.target, e.school = raw or 0, effective or 0, target, school
@@ -787,9 +1318,15 @@ local function TraceHit(now, t, field, key, id, target, raw, effective, crit, sc
     if (tonumber(resisted) or 0) > 0 then e.resisted = tonumber(resisted) end
     if (tonumber(blocked) or 0) > 0 then e.blocked = tonumber(blocked) end
     if (tonumber(absorbed) or 0) > 0 then e.absorbed = tonumber(absorbed) end
+    if glancing then e.gl = true end
+    if crushing then e.cr = true end
+    if isCap then e.cap = true end
     if key == run.player or field == "taken" or field == "received" then
         e.effects = Effects(trace, now)
         if stats then e.ap, e.sp = stats.ap, stats.sp end
+    end
+    if field == "damage" and destGUID then
+        e.debuffs = Extra.TargetDebuffs(trace, destGUID)
     end
 end
 
@@ -839,14 +1376,148 @@ function Meter.ScanBuffs(now)
     return buffEnds, buffNames
 end
 
+function Extra.SeedBuffSpans(now, startT)
+    if not pull or type(Extra.sessionStart) ~= "number" then return end
+    local open = Extra.openBuffSpans
+    for id, exp in pairs(buffEnds) do
+        if exp and exp > now and not open[id] then
+            local isPassive = (exp == math.huge)
+            local isLong = (not isPassive) and ((exp - now) > 600)
+            open[id] = { startT = max(0, startT or 0), passive = isPassive, seeded = true, long = isLong }
+        end
+    end
+end
+
+function Extra.SyncBuffSpans(seen, now)
+    if not pull or type(Extra.sessionStart) ~= "number" then return end
+    local relT = Extra.RelT(now)
+    if not relT then return end
+    local open = Extra.openBuffSpans
+    for id, st in pairs(open) do
+        local exp = buffEnds[id]
+        if (seen and not seen[id]) or not exp or exp <= now then
+            pull.buffSpans = pull.buffSpans or {}
+            Extra.AppendSpan(pull.buffSpans, id, st.startT, relT, Extra.MAX_SPAN_AURAS, Extra.MAX_SPAN_PAIRS)
+            open[id] = nil
+        end
+    end
+    if seen then
+        for id in pairs(seen) do
+            local exp = buffEnds[id]
+            if not open[id] and exp and exp > now then
+                local isPassive = (exp == math.huge)
+                local isLong = (not isPassive) and ((exp - now) > 600)
+                open[id] = { startT = relT, passive = isPassive, seeded = false, long = isLong }
+            end
+        end
+    end
+end
+
+function Extra.CloseBuffSpans(now)
+    local open = Extra.openBuffSpans
+    if not pull or type(Extra.sessionStart) ~= "number" or not next(open) then
+        Extra.openBuffSpans = {}
+        return
+    end
+    local endT = Extra.RelT(now)
+    if not endT then
+        Extra.openBuffSpans = {}
+        return
+    end
+    local seededLong
+    for id, st in pairs(open) do
+        if not st.seeded or (not st.passive and not st.long) then
+            pull.buffSpans = pull.buffSpans or {}
+            Extra.AppendSpan(pull.buffSpans, id, st.startT, endT, Extra.MAX_SPAN_AURAS, Extra.MAX_SPAN_PAIRS)
+        elseif st.seeded and st.long then
+            seededLong = seededLong or {}
+            seededLong[#seededLong + 1] = id
+        end
+    end
+    if seededLong then
+        table.sort(seededLong, function(a, b)
+            if type(a) ~= type(b) then return type(a) == "number" end
+            return a < b
+        end)
+        for i = 1, #seededLong do
+            local id = seededLong[i]
+            local st = open[id]
+            local map = pull.buffSpans
+            if map and not map[id] and Extra.CountKeys(map) >= 48 then break end
+            if not map then map = {}; pull.buffSpans = map end
+            Extra.AppendSpan(map, id, st.startT, endT, Extra.MAX_SPAN_AURAS, Extra.MAX_SPAN_PAIRS)
+        end
+    end
+    Extra.openBuffSpans = {}
+end
+
 function Meter.EndBuffScan(seen, now)
+    local tNow = now or (GetTime and GetTime() or 0)
     if seen then
         for id in pairs(buffEnds) do
             if not seen[id] then buffEnds[id] = nil end
         end
     end
     buffStacks, effectUntil = seen, nil
-    RebuildDefSnap(now or (GetTime and GetTime() or 0))
+    if pull and type(Extra.sessionStart) == "number" then
+        Extra.SyncBuffSpans(seen, tNow)
+    end
+    RebuildDefSnap(tNow)
+end
+
+function Meter.AuraSpans(rec, segment, kind)
+    if kind ~= "buff" and kind ~= "debuff" then return nil, nil end
+    local m = rec and rec.meter
+    if not segment or not m then return nil, nil end
+    local isBuff = (kind == "buff")
+    local names = isBuff and m.buffNames or m.debuffNames
+    local saved = isBuff and segment.buffSpans or segment.debuffSpans
+    if segment ~= pull then return saved, names end
+    local open = isBuff and Extra.openBuffSpans or Extra.openDebuffSpans
+    if not open or not next(open) then return saved, names end
+    local nowRel = Extra.RelT(GetTime and GetTime() or 0)
+    if not nowRel then return saved, names end
+    local out = {}
+    if saved then
+        for id, arr in pairs(saved) do out[id] = arr end
+    end
+    local function mergeOne(id, st)
+        local orig = saved and saved[id]
+        if orig then
+            local copy = {}
+            for i = 1, #orig do copy[i] = orig[i] end
+            out[id] = copy
+        end
+        Extra.AppendSpan(out, id, st.startT, nowRel, Extra.MAX_SPAN_AURAS, Extra.MAX_SPAN_PAIRS)
+    end
+    if isBuff then
+        local seededLong
+        for id, st in pairs(open) do
+            if not st.seeded or (not st.passive and not st.long) then
+                mergeOne(id, st)
+            elseif st.seeded and st.long then
+                seededLong = seededLong or {}
+                seededLong[#seededLong + 1] = id
+            end
+        end
+        if seededLong then
+            table.sort(seededLong, function(a, b)
+                if type(a) ~= type(b) then return type(a) == "number" end
+                return a < b
+            end)
+            for i = 1, #seededLong do
+                local id = seededLong[i]
+                if not out[id] and Extra.CountKeys(out) >= 48 then break end
+                mergeOne(id, open[id])
+            end
+        end
+    else
+        for id, st in pairs(open) do
+            mergeOne(id, st)
+        end
+    end
+    if not next(out) then return nil, names end
+    return out, names
 end
 
 local function AddTimes(total, times)
@@ -937,8 +1608,17 @@ local function Incoming(now, destKey, key, id, raw, effective, healing, resisted
     local isMe = destKey == run.player
     local unit = isMe and "player" or (guidToUnit and guidToUnit[destKey])
     local hp, maxHp = 0, 0
-    if unit and UnitHealth and UnitHealthMax then
-        hp, maxHp = UnitHealth(unit) or 0, UnitHealthMax(unit) or 0
+    if unit then
+        if ns.GetRealHealth then
+            local rCur, rMax = ns.GetRealHealth(unit)
+            if rCur and rMax and rMax > 0 then
+                hp, maxHp = rCur, rMax
+            elseif UnitHealth and UnitHealthMax then
+                hp, maxHp = UnitHealth(unit) or 0, UnitHealthMax(unit) or 0
+            end
+        elseif UnitHealth and UnitHealthMax then
+            hp, maxHp = UnitHealth(unit) or 0, UnitHealthMax(unit) or 0
+        end
     end
     e.t, e.key, e.id, e.raw, e.effective, e.heal = now, key, id, raw, effective, healing
     e.resisted, e.blocked, e.absorbed = tonumber(resisted) or 0, tonumber(blocked) or 0, tonumber(absorbed) or 0
@@ -1082,6 +1762,8 @@ local function Victim(part, guid, name, t, raw, effective, personal)
             part.victims[v.index] = v
         end
     end
+    local mk = Extra.raidMarks and Extra.raidMarks[guid]
+    if mk then v.mark = mk end
     part.raw, part.effective = part.raw + raw, part.effective + effective
     if personal then v.myRaw, v.myEffective = v.myRaw + raw, v.myEffective + effective end
     return v
@@ -1112,7 +1794,9 @@ end
 
 function Meter.ClosePull(now)
     local refresh = pull
+    Extra.CloseAuras(now)
     if pull then
+        Extra.CloseBuffSpans(now)
         pull.seconds = PullTime(now)
         run.seconds = run.seconds + pull.seconds
         if buffAt then
@@ -1120,6 +1804,8 @@ function Meter.ClosePull(now)
             AddTimes(run.buffs, buffTime)
         end
         pull, targets, victims, defeated, timelineTargets = nil, {}, nil, nil, nil
+    else
+        Extra.openBuffSpans = {}
     end
     entered, buffAt, buffTime, signals, signalTimes = nil, nil, nil, nil, nil
     for id in pairs(buffEnds) do buffEnds[id] = nil end
@@ -1141,6 +1827,10 @@ function Meter.Detach(now)
     shieldStacks, guidToUnit, lastDeathAt = nil, nil, nil
     buffEnds, buffNames, activeDefSnap = {}, {}, nil
     effectNames, effectIndex, effectUntil = nil, nil, nil
+    Extra.ResetTransient()
+    Extra.lastKnownHp = {}
+    Extra.liveResetAt = nil
+    Extra.raidMarks = {}
     recentByKey = {}
 end
 
@@ -1158,6 +1848,7 @@ function Meter.Recording()
 end
 
 local function HandleUnitDeath(rec, now, dest, target, event, sessionStart)
+    Extra.CloseAurasForDest(dest, now)
     local part = pull and targets[dest]
     if part ~= nil then
         if victims[dest] then victims[dest].endT = now - sessionStart end
@@ -1170,12 +1861,12 @@ local function HandleUnitDeath(rec, now, dest, target, event, sessionStart)
                 boss.seconds = now - sessionStart - boss.startT
                 if event == "UNIT_DIED" then Kill(rec, boss, target or boss.name, now - sessionStart) end
             end
-            if not next(timelineTargets) then
+            if (not rec or rec.kind ~= "trial") and not next(timelineTargets) then
                 pull.timelineEnd = now - sessionStart
                 Meter.Dirty()
             end
         end
-        if not next(targets) then Meter.ClosePull(now) end
+        if not next(targets) and not (rec and rec.kind == "trial" and rec.phase == 3) then Meter.ClosePull(now) end
     end
     -- Keep owner mapping for 5s so in-flight totem/Gargoyle/Shadowfiend shots stay attributed.
     MarkDeadOwner(dest, now)
@@ -1206,6 +1897,8 @@ local function StartPull(rec, now, combatStart, sessionStart, healing, toFriendl
     run.count = run.count + 1
     pull.number = run.count
     pull.startT = (entered or now) - sessionStart
+    if type(sessionStart) == "number" then Extra.sessionStart = sessionStart end
+    Extra.SeedBuffSpans(now, max(0, pull.startT))
     run.pulls[#run.pulls + 1] = pull
     if #run.pulls > MAX_PULLS then table.remove(run.pulls, 1) end
 end
@@ -1214,8 +1907,11 @@ local function ResolvePart(rec, dest, target, destFlags, t)
     local part = targets[dest]
     if part then return part end
     local dummy = TrainingDummy(target, dest, destFlags)
-    local encounter = dummy and (target or "Training Dummy") or BossName(rec, target, dest)
-    if encounter then part = Engage(encounter, dest, t, dummy) end
+    local trial = rec and rec.kind == "trial"
+    local encounter = dummy and (target or "Training Dummy")
+        or BossName(rec, target, dest)
+        or (trial and ((rec.trial == 1 and "Trial of the Champion") or (rec.trial == 3 and "Trial of the Crusader") or target or "Trial"))
+    if encounter then part = Engage(encounter, dest, t, dummy or trial) end
     if not part then
         part = pull.parts[""] or TargetGroup("")
         pull.parts[""] = part
@@ -1236,14 +1932,31 @@ local function FlushPendingSignals(t)
 end
 
 -- Only outgoing damage returns personal credit to the Trial score reconciler.
-function Meter.Event(rec, now, combatStart, playerGUID, event, src, name, flags, dest, target, destFlags, id, spell, raw, excess, crit, healing, school, sessionStart, stamp, resisted, blocked, absorbed, extraId, extraName, stats, missType)
+function Meter.Event(rec, now, combatStart, playerGUID, event, src, name, flags, dest, target, destFlags, id, spell, raw, excess, crit, healing, school, sessionStart, stamp, resisted, blocked, absorbed, extraId, extraName, stats, missType, extra)
+    if type(sessionStart) == "number" and (not run or rec.meter == run) then
+        Extra.sessionStart = sessionStart
+    end
     if event == "UNIT_DIED" or event == "UNIT_DESTROYED" then
         HandleUnitDeath(rec, now, dest, target, event, sessionStart)
         return
     end
-    -- Recover signed 32-bit integer wraparound if a single hit exceeds 2,147,483,647 (preserves -1 overkill sentinel).
+    -- Recover signed 32-bit integer wraparound if a single hit exceeds 2,147,483,647 (preserves sentinels).
     if type(raw) == "number" and raw < 0 then raw = raw + 4294967296 end
     if type(excess) == "number" and excess < -1 then excess = excess + 4294967296 end
+    if type(resisted) == "number" then
+        if resisted <= -1000000 then resisted = resisted + 4294967296
+        elseif resisted < 0 then resisted = 0 end
+    end
+    if type(blocked) == "number" then
+        if blocked < -1 then blocked = blocked + 4294967296
+        elseif blocked == -1 then blocked = 0 end
+    end
+    if type(absorbed) == "number" then
+        if absorbed < -1 then absorbed = absorbed + 4294967296
+        elseif absorbed == -1 then absorbed = 0 end
+    end
+    local glancing = extra and extra.glancing and true or false
+    local crushing = extra and extra.crushing and true or false
     local summon = event == "SPELL_SUMMON" or event == "SPELL_CREATE"
     local toMe = dest == playerGUID
     local toFriendly = toMe or (owners and owners[dest] ~= nil)
@@ -1284,17 +1997,22 @@ function Meter.Event(rec, now, combatStart, playerGUID, event, src, name, flags,
     if grouped and toFriendly and not healing and not summon and not extraId and src ~= dest then return end
     if not key then
         name = (event == "ENVIRONMENTAL_DAMAGE" or event == "ENVIRONMENTAL_MISSED") and "Environment" or name or "Unknown"
-        key = "from:" .. name
+        key = Extra.EnsureFromSource(run.sources, name)
     end
     if not run.sources[key] then
         local class
         if src and Flag(flags, 0x400) and GetPlayerInfoByGUID then class = select(2, GetPlayerInfoByGUID(src)) end
         run.sources[key] = { name = name or src, owner = owner, classToken = class }
     end
-    if toFriendly and not toMe and not run.sources[dest] then
-        local dClass
-        if dest and Flag(destFlags, 0x400) and GetPlayerInfoByGUID then dClass = select(2, GetPlayerInfoByGUID(dest)) end
-        run.sources[dest] = { name = target or dest, owner = owners[dest], classToken = dClass }
+    if toFriendly and not toMe then
+        local byKey = Extra.TargetByKey(dest, destFlags, false)
+        if byKey == "pet:taken" then
+            if not run.sources[byKey] then run.sources[byKey] = { name = "Pets" } end
+        elseif byKey == dest and not run.sources[dest] then
+            local dClass
+            if dest and Flag(destFlags, 0x400) and GetPlayerInfoByGUID then dClass = select(2, GetPlayerInfoByGUID(dest)) end
+            run.sources[dest] = { name = target or dest, owner = owners[dest], classToken = dClass }
+        end
     end
     if summon then
         owners[dest], petKeys[dest] = owner or key, nil
@@ -1303,7 +2021,7 @@ function Meter.Event(rec, now, combatStart, playerGUID, event, src, name, flags,
     end
     id, spell = id or 0, spell or "Unknown"
     if school == 0 then school = nil end
-    if not missed and not extraId and not run.spells[id] then run.spells[id] = { name = spell, kind = Origin(id, spell) } end
+    if not missed and not extraId then Extra.EnsureSpell(run.spells, id, spell) end
     local effective = raw and raw - min(raw, max(0, tonumber(excess) or 0))
     -- Credit full enemy-side absorbed misses (SPELL_MISSED "ABSORB") so DPS against shielded bosses isn't lost,
     -- while preserving exact raw/effective/absorbed fields on partial SPELL_DAMAGE hits.
@@ -1311,6 +2029,7 @@ function Meter.Event(rec, now, combatStart, playerGUID, event, src, name, flags,
         raw = absNum
         effective = absNum
     end
+    local isCap = not healing and not missed and not avoided and Extra.IsCapHit(raw)
     if passive then
         -- A lingering DoT can still kill after combat. Include nearby heals in
         -- that recap without reopening the pull or padding the healing meter.
@@ -1325,17 +2044,25 @@ function Meter.Event(rec, now, combatStart, playerGUID, event, src, name, flags,
         -- Post-combat ticks still count towards run totals, but must not open
         -- a new pull, advance an unflagged pull, or allow passive heals in.
         if toFriendly and not extraId and (event == "ENVIRONMENTAL_DAMAGE" or event == "ENVIRONMENTAL_MISSED" or src == dest or event == "SPELL_PERIODIC_DAMAGE" or event == "SPELL_PERIODIC_MISSED") then
+            if not healing and absNum > 0 then
+                CreditShieldAbsorb(t, dest, destFlags, toMe, absNum, school, now)
+            end
             Incoming(now, dest, key, id, raw or 0, effective or 0, false, resisted, blocked, absorbed, crit, excess, school, missType)
             if not avoided then
                 if toMe then
-                    Record(t, "taken", key, id, raw, effective, crit, school, now)
+                    Record(t, "taken", key, id, raw, effective, crit, school, now, nil, isCap)
                 end
-                Add(Channel(run, "takenBy"), dest, id, raw, effective, crit, school)
+                local byKey = Extra.TargetByKey(dest, destFlags, toMe)
+                if byKey == "pet:taken" and not run.sources[byKey] then run.sources[byKey] = { name = "Pets" } end
+                Add(Channel(run, "takenBy"), byKey, id, raw, effective, crit, school, nil, nil, nil, isCap)
+                if not grouped and not (owners and owners[dest]) and raw and raw > 0 then
+                    Extra.RecordEnemySpell(run, id, spell, school, dest, raw, effective)
+                end
             end
             Meter.Dirty()
             return
         elseif not pull and run.count > 0 and (event == "SPELL_PERIODIC_DAMAGE" or (event == "SPELL_DAMAGE" and periodic[id])) then
-            Add(run, key, id, raw, effective, crit, school, now)
+            Add(run, key, id, raw, effective, crit, school, now, glancing, crushing, isCap)
             if owner then TouchActive(run, owner, now) end
             if personal then School(run, school, raw, effective) end
             Meter.Dirty()
@@ -1362,7 +2089,7 @@ function Meter.Event(rec, now, combatStart, playerGUID, event, src, name, flags,
             and event ~= "SPELL_PERIODIC_DAMAGE" and targets[src] == nil then
             targets[src] = false
             local boss = BossName(rec, name, src)
-            if boss then targets[src] = Engage(boss, src, t) end
+            if boss then targets[src] = Engage(boss, src, t, rec and rec.kind == "trial") end
         end
         if healing and grouped then
             Record(t, "healing", key, id, raw, effective, crit, school, now)
@@ -1381,9 +2108,13 @@ function Meter.Event(rec, now, combatStart, playerGUID, event, src, name, flags,
                     TraceHit(now, t, "taken", key, id, target, 0, 0, false, school, event, resisted, blocked, absorbed, stats, nil, missType)
                 end
             else
-                local field = RecordTargetPair(t, dest, key, id, raw, effective, crit, school, now, healing, toMe)
+                if not healing and not grouped and not (owners and owners[dest]) and raw and raw > 0 then
+                    Extra.RecordEnemySpell(run, id, spell, school, dest, raw, effective)
+                    Extra.RecordEnemySpell(pull, id, spell, school, dest, raw, effective)
+                end
+                local field = RecordTargetPair(t, dest, key, id, raw, effective, crit, school, now, healing, toMe, isCap, destFlags)
                 if toMe then
-                    TraceHit(now, t, field, key, id, target, raw, effective, crit, school, event, resisted, blocked, absorbed, stats)
+                    TraceHit(now, t, field, key, id, target, raw, effective, crit, school, event, resisted, blocked, absorbed, stats, nil, nil, glancing, crushing, isCap)
                 end
             end
         end
@@ -1403,9 +2134,9 @@ function Meter.Event(rec, now, combatStart, playerGUID, event, src, name, flags,
                 av.byType[missType] = (av.byType[missType] or 0) + 1
             end
             if timelineTargets and not pull.timelineEnd then
-                if not run.spells[id] then run.spells[id] = { name = spell, kind = Origin(id, spell) } end
+                Extra.EnsureSpell(run.spells, id, spell)
                 local victim = part and dest and Victim(part, dest, target, t, 0, 0, personal) or nil
-                TraceHit(now, t, "damage", key, id, victim and victim.index or target, 0, 0, false, school, event, resisted, blocked, absorbed, stats, nil, missType)
+                TraceHit(now, t, "damage", key, id, victim and victim.index or target, 0, 0, false, school, event, resisted, blocked, absorbed, stats, nil, missType, nil, nil, nil, dest)
             end
         end
         Sample(t, nil, nil, nil, nil, nil, nil, contact and key == run.player and IsSwing(event, id, spell) and contact)
@@ -1414,7 +2145,11 @@ function Meter.Event(rec, now, combatStart, playerGUID, event, src, name, flags,
     end
     pull.raw = pull.raw + raw
     pull.effective = pull.effective + effective
-    Add(run, key, id, raw, effective, crit, school, now)
+    if isCap then
+        pull.capHits = (pull.capHits or 0) + 1
+        part.capHits = (part.capHits or 0) + 1
+    end
+    Add(run, key, id, raw, effective, crit, school, now, glancing, crushing, isCap)
     TrackActiveHit(key, owner, part, now)
     if key == run.player then
         if (tonumber(blocked) or 0) > 0 then
@@ -1429,7 +2164,14 @@ function Meter.Event(rec, now, combatStart, playerGUID, event, src, name, flags,
         end
     end
     local victim = Victim(part, dest, target, t, raw, effective, personal)
-    Add(victim, key, id, raw, effective, crit, school, now)
+    Add(victim, key, id, raw, effective, crit, school, now, glancing, crushing, isCap)
+    if not enemyAbsorb then
+        if pull.realHp and pull.realHp[dest] then
+            pull.realHp[dest].logged = (pull.realHp[dest].logged or 0) + effective
+        else
+            Extra.realHpLogged[dest] = (Extra.realHpLogged[dest] or 0) + effective
+        end
+    end
     FlushPendingSignals(t)
     local direct
     if personal then
@@ -1440,7 +2182,7 @@ function Meter.Event(rec, now, combatStart, playerGUID, event, src, name, flags,
         end
     end
     -- Store the pull-local enemy number instead of repeating its name on every hit.
-    TraceHit(now, t, "damage", key, id, victim.index, raw, effective, crit, school, event, resisted, blocked, absorbed, stats, direct)
+    TraceHit(now, t, "damage", key, id, victim.index, raw, effective, crit, school, event, resisted, blocked, absorbed, stats, direct, nil, glancing, crushing, isCap, dest)
     Sample(t, "damage", key, id, raw, effective, crit, contact and key == run.player and IsSwing(event, id, spell) and contact)
     Meter.Dirty()
     return personal
@@ -1465,6 +2207,7 @@ local function Collect(rows, sources, segment, selected, split)
             end
             row.raw = row.raw + actor.raw
             row.effective = row.effective + actor.effective
+            if (actor.capHits or 0) > 0 then row.capHits = (row.capHits or 0) + actor.capHits end
         elseif selected == true or selected == group then
             for id, spell in pairs(actor.spells) do
                 local row = rows[id]
@@ -1479,6 +2222,23 @@ local function Collect(rows, sources, segment, selected, split)
                 row.crits = row.crits + spell.crits
                 row.maxRaw = max(row.maxRaw, spell.maxRaw)
                 row.maxEffective = max(row.maxEffective, spell.maxEffective)
+                if spell.min then row.min = row.min and min(row.min, spell.min) or spell.min end
+                if spell.max then row.max = max(row.max or 0, spell.max) end
+                if (spell.nHits or 0) > 0 then
+                    row.nHits = (row.nHits or 0) + spell.nHits
+                    row.nSum = (row.nSum or 0) + (spell.nSum or 0)
+                    if spell.nMin then row.nMin = row.nMin and min(row.nMin, spell.nMin) or spell.nMin end
+                    row.nMax = max(row.nMax or 0, spell.nMax or 0)
+                end
+                if (spell.cHits or 0) > 0 then
+                    row.cHits = (row.cHits or 0) + spell.cHits
+                    row.cSum = (row.cSum or 0) + (spell.cSum or 0)
+                    if spell.cMin then row.cMin = row.cMin and min(row.cMin, spell.cMin) or spell.cMin end
+                    row.cMax = max(row.cMax or 0, spell.cMax or 0)
+                end
+                if (spell.glancing or 0) > 0 then row.glancing = (row.glancing or 0) + spell.glancing end
+                if (spell.crushing or 0) > 0 then row.crushing = (row.crushing or 0) + spell.crushing end
+                if (spell.capHits or 0) > 0 then row.capHits = (row.capHits or 0) + spell.capHits end
             end
         end
     end
@@ -1492,7 +2252,8 @@ function Meter.Rows(m, segment, selected, split, metric, filter, field)
     for _, row in pairs(rows) do
         if row.id then
             local spell = m.spells[row.id]
-            row.name, row.kind = spell.name, spell.kind
+            row.name = spell and spell.name or tostring(row.id)
+            row.kind = spell and spell.kind or "Other"
         else
             local src = m.sources[row.key]
             local owner = src and src.owner and m.sources[src.owner]
@@ -1529,7 +2290,7 @@ end
 
 function Meter.Personal(rec, metric, field, part)
     local m = rec.meter
-    if not m then return field and 0 or rec.damageTotals.total end
+    if not m then return field and 0 or (rec.damageTotals and rec.damageTotals.total or 0) end
     local data = part or m
     if field then
         data = data[field]
@@ -1537,4 +2298,345 @@ function Meter.Personal(rec, metric, field, part)
         if field ~= "healing" then return data[metric] end
     end
     return OwnedTotal(m, data, metric)
+end
+
+-- OverflowHealth real-HP reconciliation: tracks actual 64-bit HP dropped per enemy GUID.
+function Meter.UnitHealth(now, guid, cur, maxHp, isOverflow)
+    if not guid or not cur or not maxHp or cur ~= cur or maxHp ~= maxHp or cur < 0 or maxHp <= 0 or maxHp >= math.huge then return end
+    local cache = Extra.lastKnownHp
+    if not cache then cache = {}; Extra.lastKnownHp = cache end
+    local prev = cache[guid]
+    if not pull then
+        if prev and prev.overflow and not isOverflow and prev.at and now and (now - prev.at) <= 2.0 then return end
+        Extra.SetLastHp(guid, cur, maxHp, isOverflow or false, now)
+        return
+    end
+    local map = pull.realHp
+    if not map then map = {}; pull.realHp = map end
+    local entry = map[guid]
+    if not entry then
+        if Extra.CountKeys(map) >= 60 then return end
+        local initDrop = 0
+        local initOv = isOverflow or false
+        if prev and prev.max == maxHp and prev.at and now and (now - prev.at) <= 2.0 then
+            if prev.overflow then initOv = true end
+            if (not prev.overflow or isOverflow) and cur < prev.cur and cur ~= maxHp then
+                initDrop = prev.cur - cur
+            end
+        end
+        entry = {
+            max = maxHp,
+            last = cur,
+            dropped = initDrop,
+            healed = 0,
+            logged = Extra.realHpLogged[guid] or 0,
+            overflow = initOv,
+        }
+        map[guid] = entry
+        Extra.realHpLogged[guid] = nil
+        Extra.SetLastHp(guid, cur, maxHp, initOv, now)
+        return
+    end
+    if entry.overflow and not isOverflow then return end
+    if isOverflow then entry.overflow = true end
+    if maxHp < entry.max then
+        entry.last = min(entry.last, cur)
+    end
+    if maxHp ~= entry.max then entry.max = maxHp end
+    if cur < entry.last then
+        if cur ~= maxHp then
+            entry.dropped = entry.dropped + (entry.last - cur)
+        end
+        entry.last = cur
+    elseif cur > entry.last then
+        entry.last = cur
+    end
+    Extra.SetLastHp(guid, cur, maxHp, entry.overflow, now)
+end
+
+function Meter.EnemyHeal(now, guid, amount)
+    if not pull or not pull.realHp or not guid or not amount or amount <= 0 then return end
+    local entry = pull.realHp[guid]
+    if entry then
+        entry.healed = (entry.healed or 0) + amount
+    end
+end
+
+function Meter.RealHpSummary(scope)
+    if not scope then return nil end
+    local dropped, healed, logged, overflow = 0, 0, 0, false
+    local function fold(seg)
+        local map = seg and seg.realHp
+        if not map then return end
+        local n, segLogged = 0, 0
+        for _, e in pairs(map) do
+            n = n + 1
+            dropped = dropped + (e.dropped or 0)
+            healed = healed + (e.healed or 0)
+            segLogged = segLogged + (e.logged or 0)
+            if e.overflow then overflow = true end
+        end
+        local singleVictim = true
+        if seg.parts then
+            local vCount = 0
+            for _, bp in pairs(seg.parts) do
+                if bp.victims then
+                    for _ in pairs(bp.victims) do
+                        vCount = vCount + 1
+                        if vCount > 1 then singleVictim = false; break end
+                    end
+                end
+                if not singleVictim then break end
+            end
+        end
+        if n == 1 and singleVictim and segLogged == 0 and (seg.effective or 0) > 0 then
+            segLogged = seg.effective
+        end
+        logged = logged + segLogged
+    end
+    if scope.realHp then
+        fold(scope)
+    elseif scope.pulls then
+        for _, p in ipairs(scope.pulls) do fold(p) end
+    end
+    local capHits = scope.capHits or 0
+    if dropped <= 0 and capHits <= 0 then return nil end
+    return {
+        dropped = dropped,
+        healed = healed,
+        logged = logged,
+        excess = max(0, dropped - logged),
+        overflow = overflow,
+        capHits = capHits,
+    }
+end
+
+function Meter.SpellCasts(scope, actorKey, spellId)
+    if not scope or not scope.casts or not actorKey or not spellId then return 0 end
+    local map = scope.casts[actorKey]
+    return map and map[spellId] or 0
+end
+
+function Meter.Cast(rec, now, playerGUID, src, name, flags, dest, target, destFlags, id, spell, sessionStart)
+    if not (pull or entered) or type(id) ~= "number" or id <= 0 then return end
+    if not run or (rec and run ~= rec.meter) then return end
+    local key, owner = Source(src, name, flags)
+    local relT = 0
+    if pull and sessionStart and now then
+        relT = max(0, now - sessionStart - (pull.timelineStart or pull.startT or 0))
+    end
+    local spellName = spell or (run.spells and run.spells[id] and run.spells[id].name) or tostring(id)
+    if key then
+        if not run.sources[key] then
+            local class
+            if src and Flag(flags, 0x400) and GetPlayerInfoByGUID then class = select(2, GetPlayerInfoByGUID(src)) end
+            run.sources[key] = { name = name or src, owner = owner, classToken = class }
+        end
+        if run.spells then
+            Extra.EnsureSpell(run.spells, id, spellName)
+        end
+        Extra.BumpNestedCount(run, "casts", key, id, 40, 80)
+        if pull then Extra.BumpNestedCount(pull, "casts", key, id, 40, 80) end
+        if Catalog.cooldowns[id] then
+            Extra.BumpNestedCount(run, "cooldowns", key, id, 40, 40)
+            if pull then
+                Extra.BumpNestedCount(pull, "cooldowns", key, id, 40, 40)
+                local evs = pull.cdEvents
+                if not evs then evs = {}; pull.cdEvents = evs end
+                if #evs < 80 then
+                    evs[#evs + 1] = { t = relT, key = key, id = id, name = spellName }
+                end
+            end
+        end
+        if Catalog.potions[id] then
+            Extra.BumpNestedCount(run, "potions", key, id, 40, 24)
+            Utility(run, key, "Potion", id, spellName, id, spellName)
+            if pull then
+                Extra.BumpNestedCount(pull, "potions", key, id, 40, 24)
+                Utility(pull, key, "Potion", id, spellName, id, spellName)
+            end
+        end
+    elseif pull and not Flag(flags, 0x10) then
+        local evs = pull.enemyCasts
+        if not evs then evs = {}; pull.enemyCasts = evs end
+        if #evs < 120 then
+            evs[#evs + 1] = { t = relT, id = id, name = spellName, src = name or "Unknown" }
+        end
+    end
+end
+
+function Meter.Aura(rec, now, subEvent, playerGUID, src, name, flags, dest, target, destFlags, id, spell, auraType, sessionStart, stacks)
+    if not pull or type(id) ~= "number" or id <= 0 or not dest then return end
+    if not run or (rec and run ~= rec.meter) then return end
+    if type(sessionStart) == "number" then Extra.sessionStart = sessionStart end
+    local toMe = dest == playerGUID
+    local toFriendly = toMe or (owners and owners[dest] ~= nil)
+        or (run.sources and run.sources[dest] ~= nil)
+        or (destFlags and destFlags % 8 ~= 0 and (Flag(destFlags, 0x400) or Flag(destFlags, 0x10)))
+    local isDose = subEvent == "SPELL_AURA_APPLIED_DOSE" or subEvent == "SPELL_AURA_REMOVED_DOSE"
+    local isApply = subEvent == "SPELL_AURA_APPLIED" or isDose
+    local isRefresh = subEvent == "SPELL_AURA_REFRESH"
+    local isRemove = subEvent == "SPELL_AURA_REMOVED" or subEvent == "SPELL_AURA_BROKEN" or subEvent == "SPELL_AURA_BROKEN_SPELL"
+    if not isApply and not isRefresh and not isRemove then return end
+
+    if auraType == "DEBUFF" and not toFriendly then
+        -- Always track active target debuffs generically for per-hit prerequisite inspection.
+        local cKey = src or "?"
+        local dmap = Extra.destDebuffs[dest]
+        if not isRemove then
+            local entry = dmap and dmap[id]
+            local prevCasterStacks = entry and entry.casters[cKey] or 1
+            local newStacks
+            if isDose then
+                local s = tonumber(stacks)
+                if s ~= nil then
+                    newStacks = s
+                elseif subEvent == "SPELL_AURA_REMOVED_DOSE" then
+                    newStacks = prevCasterStacks - 1
+                else
+                    newStacks = prevCasterStacks + 1
+                end
+            elseif isRefresh then
+                newStacks = prevCasterStacks
+            else
+                newStacks = 1
+            end
+            if subEvent == "SPELL_AURA_REMOVED_DOSE" and newStacks <= 0 then
+                isRemove = true
+            else
+                if not dmap then
+                    if Extra.CountKeys(Extra.destDebuffs) < 128 then
+                        dmap = {}; Extra.destDebuffs[dest] = dmap
+                    end
+                end
+                if dmap then
+                    if entry then
+                        entry.casters[cKey] = newStacks
+                        local maxS = 1
+                        for _, cs in pairs(entry.casters) do
+                            if cs > maxS then maxS = cs end
+                        end
+                        if maxS ~= entry.stacks then
+                            entry.stacks = maxS
+                            Extra.debuffCache[dest] = nil
+                        end
+                    else
+                        local dName = spell or (GetSpellInfo and GetSpellInfo(id)) or ("Spell #" .. tostring(id))
+                        dmap[id] = { name = dName, stacks = (newStacks > 1 and newStacks or 1), casters = { [cKey] = newStacks } }
+                        Extra.debuffCache[dest] = nil
+                    end
+                end
+            end
+        end
+        if isRemove and dmap then
+            local entry = dmap[id]
+            if entry then
+                entry.casters[cKey] = nil
+                if not next(entry.casters) then
+                    dmap[id] = nil
+                    if not next(dmap) then Extra.destDebuffs[dest] = nil end
+                    Extra.debuffCache[dest] = nil
+                else
+                    local maxS = 1
+                    for _, cs in pairs(entry.casters) do
+                        if cs > maxS then maxS = cs end
+                    end
+                    if maxS ~= entry.stacks then
+                        entry.stacks = maxS
+                        Extra.debuffCache[dest] = nil
+                    end
+                end
+            end
+        end
+        local key = Source(src, name, flags)
+        if isRemove then
+            Extra.CloseDebuffSpan(id, dest, cKey, now)
+        elseif type(Extra.sessionStart) == "number" and ((targets and targets[dest] ~= nil) or key ~= nil) then
+            local relT = Extra.RelT(now)
+            if relT then
+                local existing = dmap and dmap[id]
+                local dName = spell or (existing and existing.name) or (GetSpellInfo and GetSpellInfo(id)) or ("Spell #" .. tostring(id))
+                Extra.OpenDebuffSpan(id, dName, dest, cKey, relT)
+            end
+        end
+        if not key then return end
+        local st = Extra.openDebuffs[id]
+        if isRemove then
+            local cmap = st and st.dests and st.dests[dest]
+            if cmap and cmap[cKey] then
+                cmap[cKey] = nil
+                if not next(cmap) then st.dests[dest] = nil end
+                st.count = (st.count or 1) - 1
+                if st.count <= 0 then
+                    Extra.CloseEntry(st.pullEntry, now)
+                    Extra.CloseEntry(st.runEntry, now)
+                    Extra.openDebuffs[id] = nil
+                end
+            end
+            return
+        end
+        local pe = Extra.EnsureDebuff(pull, id, spell, key)
+        local re = Extra.EnsureDebuff(run, id, spell, key)
+        if not pe and not re then return end
+        if not st then
+            st = { pullEntry = pe, runEntry = re, dests = {}, count = 0 }
+            Extra.openDebuffs[id] = st
+        end
+        local cmap = st.dests[dest]
+        if not cmap then cmap = {}; st.dests[dest] = cmap end
+        if not cmap[cKey] then
+            cmap[cKey] = true
+            st.count = (st.count or 0) + 1
+        end
+        local opened = false
+        if pe and not pe.since then pe.since = now; pe.apps = pe.apps + 1; opened = true end
+        if re and not re.since then re.since = now; re.apps = re.apps + 1; opened = true end
+        if not opened and subEvent == "SPELL_AURA_APPLIED" then
+            if pe then pe.apps = pe.apps + 1 end
+            if re then re.apps = re.apps + 1 end
+        end
+    elseif auraType == "BUFF" and toFriendly and not toMe and not (owners and owners[dest]) then
+        local gmap = Extra.openGroupBuffs[dest]
+        local st = gmap and gmap[id]
+        if isRemove then
+            if st then
+                Extra.CloseEntry(st.pullEntry, now)
+                Extra.CloseEntry(st.runEntry, now)
+                gmap[id] = nil
+                if not next(gmap) then Extra.openGroupBuffs[dest] = nil end
+            end
+            return
+        end
+        local pe = Extra.EnsureGroupBuff(pull, dest, id, spell)
+        local re = Extra.EnsureGroupBuff(run, dest, id, spell)
+        if not pe and not re then return end
+        if not gmap then gmap = {}; Extra.openGroupBuffs[dest] = gmap end
+        if not st then
+            st = { pullEntry = pe, runEntry = re }
+            gmap[id] = st
+        end
+        if pe and not pe.since then pe.since = now; pe.apps = pe.apps + 1 end
+        if re and not re.since then re.since = now; re.apps = re.apps + 1 end
+    end
+end
+
+function Meter.SetRaidMark(guid, mark)
+    if not guid then return end
+    if mark and mark >= 1 and mark <= 8 then
+        Extra.raidMarks[guid] = mark
+    else
+        Extra.raidMarks[guid] = nil
+    end
+end
+
+function Meter.ResetLive(now)
+    now = now or (GetTime and GetTime() or 0)
+    if pull then Meter.ClosePull(now) end
+    pull, targets, victims, defeated, timelineTargets = nil, {}, nil, nil, nil
+    entered, buffAt, buffTime, signals, signalTimes = nil, nil, nil, nil, nil
+    Extra.ResetTransient()
+    Extra.lastKnownHp = {}
+    if run and run.trace then Extra.RebuildDebuffNames(run.trace) end
+    Extra.liveResetAt = now
+    if Meter.Dirty then Meter.Dirty() end
 end

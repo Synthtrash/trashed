@@ -83,8 +83,11 @@ end
 -- Formatting & shared calculation helpers ------------------------------------
 function Ebonhold.FormatComma(n)
     if type(n) ~= "number" then return "--" end
-    local neg = n < 0
-    local s = string.format("%.0f", math.floor(math.abs(n) + 0.5))
+    if n ~= n or n == math.huge or n == -math.huge then return "0" end
+    local r = n >= 0 and math.floor(n + 0.5) or math.ceil(n - 0.5)
+    if r == 0 then r = 0 end
+    local neg = r < 0
+    local s = string.format("%.0f", math.abs(r))
     local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
     return neg and ("-" .. out) or out
 end
@@ -311,22 +314,21 @@ end
 -- Core read-only snapshot builder --------------------------------------------
 function Ebonhold.ReadSnapshot()
     local eh = _G.ProjectEbonhold
+    local available = type(eh) == "table"
     local now = GetTime and GetTime() or 0
-    local auras = ScanPlayerAuras(now)
-    local repAura = auras[SPELLS.REPRIEVE]
-    local cdEcho = auras[SPELLS.CHEAT_DEATH_ECHO]
-    local cdImm = auras[SPELLS.CHEAT_DEATH_IMMUNITY]
-    local cdDebuff = auras[SPELLS.CHEAT_DEATH_CD]
-    local tetherCast = auras[SPELLS.SOUL_TETHER_CAST]
-    local tetherEff = auras[SPELLS.SOUL_TETHER_EFFECT]
 
-    local hp = UnitHealth and UnitHealth("player") or nil
-    local hpMax = UnitHealthMax and UnitHealthMax("player") or nil
+    local hp, hpMax
+    if ns and type(ns.GetRealHealth) == "function" then
+        hp, hpMax = ns.GetRealHealth("player")
+    end
+    if type(hp) ~= "number" or type(hpMax) ~= "number" or hpMax <= 0 then
+        hp = UnitHealth and UnitHealth("player") or nil
+        hpMax = UnitHealthMax and UnitHealthMax("player") or nil
+    end
     local hpPct = (type(hp) == "number" and type(hpMax) == "number" and hpMax > 0) and (hp / hpMax * 100) or nil
-    local eeKnown, eeReady, eeRem, eeName = ReadEmergencyExitState(now)
 
     local snap = {
-        available = type(eh) == "table",
+        available = available,
         now = now,
         level = UnitLevel and UnitLevel("player") or nil,
         zone = (GetRealZoneText and GetRealZoneText()) or (GetZoneText and GetZoneText()) or nil,
@@ -336,19 +338,19 @@ function Ebonhold.ReadSnapshot()
         hpMax = hpMax,
         hpPct = hpPct,
         -- Strict Spell ID 95167 ONLY: cheat-death 200691 NEVER grants Gaze protection.
-        reprieveRem = repAura and repAura.remaining or nil,
-        reprieveActive = repAura ~= nil and (repAura.remaining == nil or repAura.remaining > 0),
-        cheatDeathEcho = cdEcho ~= nil or (IsSpellKnown and IsSpellKnown(SPELLS.CHEAT_DEATH_ECHO) == true) or false,
-        cheatDeathImmunity = cdImm ~= nil,
-        cheatDeathImmunityRem = cdImm and cdImm.remaining or nil,
-        cheatDeathOnCooldown = cdDebuff ~= nil,
-        cheatDeathCooldownRem = cdDebuff and cdDebuff.remaining or nil,
-        soulTetherActive = (tetherCast ~= nil) or (tetherEff ~= nil),
-        soulTetherRem = (tetherEff and tetherEff.remaining) or (tetherCast and tetherCast.remaining) or nil,
-        emergencyExitKnown = eeKnown,
-        emergencyExitReady = eeReady,
-        emergencyExitRem = eeRem,
-        emergencyExitName = eeName,
+        reprieveRem = nil,
+        reprieveActive = false,
+        cheatDeathEcho = false,
+        cheatDeathImmunity = false,
+        cheatDeathImmunityRem = nil,
+        cheatDeathOnCooldown = false,
+        cheatDeathCooldownRem = nil,
+        soulTetherActive = false,
+        soulTetherRem = nil,
+        emergencyExitKnown = false,
+        emergencyExitReady = false,
+        emergencyExitRem = nil,
+        emergencyExitName = nil,
         sources = {
             run = "unavailable",
             gaze = "unavailable",
@@ -368,9 +370,32 @@ function Ebonhold.ReadSnapshot()
         end
     end
 
-    if not snap.available then
+    if not available then
         return snap
     end
+
+    local auras = ScanPlayerAuras(now)
+    local repAura = auras[SPELLS.REPRIEVE]
+    local cdEcho = auras[SPELLS.CHEAT_DEATH_ECHO]
+    local cdImm = auras[SPELLS.CHEAT_DEATH_IMMUNITY]
+    local cdDebuff = auras[SPELLS.CHEAT_DEATH_CD]
+    local tetherCast = auras[SPELLS.SOUL_TETHER_CAST]
+    local tetherEff = auras[SPELLS.SOUL_TETHER_EFFECT]
+    local eeKnown, eeReady, eeRem, eeName = ReadEmergencyExitState(now)
+
+    snap.reprieveRem = repAura and repAura.remaining or nil
+    snap.reprieveActive = repAura ~= nil and (repAura.remaining == nil or repAura.remaining > 0)
+    snap.cheatDeathEcho = cdEcho ~= nil or (IsSpellKnown and IsSpellKnown(SPELLS.CHEAT_DEATH_ECHO) == true) or false
+    snap.cheatDeathImmunity = cdImm ~= nil
+    snap.cheatDeathImmunityRem = cdImm and cdImm.remaining or nil
+    snap.cheatDeathOnCooldown = cdDebuff ~= nil
+    snap.cheatDeathCooldownRem = cdDebuff and cdDebuff.remaining or nil
+    snap.soulTetherActive = (tetherCast ~= nil) or (tetherEff ~= nil)
+    snap.soulTetherRem = (tetherEff and tetherEff.remaining) or (tetherCast and tetherCast.remaining) or nil
+    snap.emergencyExitKnown = eeKnown
+    snap.emergencyExitReady = eeReady
+    snap.emergencyExitRem = eeRem
+    snap.emergencyExitName = eeName
 
     -- 1. PlayerRunService: read fresh table on every call (client replaces it on update).
     local runData
