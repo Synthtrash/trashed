@@ -1170,7 +1170,7 @@ local function HandleUnitDeath(rec, now, dest, target, event, sessionStart)
                 boss.seconds = now - sessionStart - boss.startT
                 if event == "UNIT_DIED" then Kill(rec, boss, target or boss.name, now - sessionStart) end
             end
-            if not next(timelineTargets) then
+            if (not rec or rec.kind ~= "trial") and not next(timelineTargets) then
                 pull.timelineEnd = now - sessionStart
                 Meter.Dirty()
             end
@@ -1214,8 +1214,11 @@ local function ResolvePart(rec, dest, target, destFlags, t)
     local part = targets[dest]
     if part then return part end
     local dummy = TrainingDummy(target, dest, destFlags)
-    local encounter = dummy and (target or "Training Dummy") or BossName(rec, target, dest)
-    if encounter then part = Engage(encounter, dest, t, dummy) end
+    local trial = rec and rec.kind == "trial"
+    local encounter = dummy and (target or "Training Dummy")
+        or BossName(rec, target, dest)
+        or (trial and ((rec.trial == 1 and "Trial of the Champion") or (rec.trial == 3 and "Trial of the Crusader") or target or "Trial"))
+    if encounter then part = Engage(encounter, dest, t, dummy or trial) end
     if not part then
         part = pull.parts[""] or TargetGroup("")
         pull.parts[""] = part
