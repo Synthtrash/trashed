@@ -35,14 +35,28 @@ local C = {
         { report = "utility", head = "Spell stopped", column = "Action", rate = "Count", tip = "Successful group interrupts, dispels and steals. Hover to see who used what." },
         { report = "procs", head = "Effect", tip = "Your Echo and affix damage, excluding pets. Hover for procs per minute and how activations were counted." },
         { report = "damageType", head = "You + pets", column = "Damage", rate = "Share", tip = "Switch between school and origin. Each hit counts once in each breakdown." },
+        { report = "absorbs", head = "Absorbs", column = "Absorbed", rate = "Share", tip = "Damage prevented by shields and absorbs. Click a player to inspect shield spells." },
+        { report = "overheal", head = "Overhealing", column = "Overheal", rate = "OH %", tip = "Overhealing done by player and spell. Click a player to inspect spells." },
+        { report = "debuffs", head = "Debuff", column = "Active", rate = "Uptime", tip = "Debuff uptime on hostile targets during combat." },
+        { report = "cooldowns", head = "Cooldown", column = "Uses", rate = "Per min", tip = "Defensive and major raid cooldowns used." },
+        { report = "avoidable", head = "Enemy spell", column = "Damage", rate = "Share", tip = "Enemy abilities by damage dealt. Click a spell to see which players got hit." },
+        { report = "threat", head = "Threat", column = "Threat", rate = "%", tip = "Live threat against your current target." },
     },
     filters = HUD.soloFilters,
+    targetFilters = {"All", "Skull", "Marked"},
+    markTags = {"[Star]", "[Circle]", "[Diamond]", "[Tri]", "[Moon]", "[Square]", "[X]", "[Skull]"},
     diffStats = {"DPS", "Crit", "Avg hit"},
     scopes = {"Live", "Runs", "Pulls", "Bosses", "Timeline", "Records", "Deaths"},
+    quickScopes = {"Live", "Pulls", "Bosses", "Timeline", "Records", "Deaths"},
     ratings = {"Similar", "Check", "Mismatch"},
     slots = {"Head", "Neck", "Shoulders", "Shirt", "Chest", "Waist", "Legs", "Feet", "Wrists", "Hands", "Ring 1", "Ring 2", "Trinket 1", "Trinket 2", "Back", "Main hand", "Off hand", "Ranged", "Tabard"},
     classes = {"Mage", "Rogue", "Warrior", "Hunter", "Priest", "Druid", "Warlock", "Shaman", "Paladin", "Death Knight"},
-    commands = { damage = 1, taken = 2, healing = 3, received = 4, buffs = 5, targets = 6, survival = 7, utility = 8, procs = 9, type = 10 },
+    commands = {
+        damage = 1, taken = 2, healing = 3, received = 4, buffs = 5,
+        targets = 6, survival = 7, utility = 8, procs = 9, type = 10,
+        absorbs = 11, overheal = 12, overhealing = 12, debuffs = 13,
+        cooldowns = 14, cds = 14, avoidable = 15, enemyspells = 15, threat = 16,
+    },
     -- Maps HUD.secondViews index -> { metricIndex, page }
     secondMap = {
         { 1, "Live" },
@@ -51,6 +65,12 @@ local C = {
         { 1, "Deaths" },
         { 8, "Live" },
         { 9, "Live" },
+        { 11, "Live" },
+        { 12, "Live" },
+        { 13, "Live" },
+        { 14, "Live" },
+        { 15, "Live" },
+        { 16, "Live" },
     },
     reportTargets = {
         { label = "Copy for Discord", value = "DISCORD" },
@@ -60,6 +80,15 @@ local C = {
         { label = "Report to Officer", value = "OFFICER" },
         { label = "Report to Say", value = "SAY" },
         { label = "Whisper Target", value = "WHISPER" },
+    },
+    reportChannels = {
+        { label = "Discord", value = "DISCORD" },
+        { label = "Party", value = "PARTY" },
+        { label = "Raid", value = "RAID" },
+        { label = "Guild", value = "GUILD" },
+        { label = "Officer", value = "OFFICER" },
+        { label = "Say", value = "SAY" },
+        { label = "Whisper", value = "WHISPER" },
     },
     summaryParts = {},
 }
@@ -79,6 +108,8 @@ local S = {
     elapsed = 0,
     timeline = nil,
     copyFrame = nil,
+    reportModal = nil,
+    quickSwitcher = nil,
     win1 = nil,
     win2 = nil,
     reportWin = nil,
@@ -245,13 +276,32 @@ function U.StripEscapes(text)
     text = text:gsub("|H[^|]*|h([^|]*)|h", "%1")
     text = text:gsub("|T[^|]*|t", "")
     text = text:gsub("[\r\n]+", " ")
+    text = text:gsub("[%z\1-\31\127]", " ")
+    text = text:gsub("|", "")
     return text
 end
 
 function U.SafeChatLine(text)
     text = U.StripEscapes(text)
     if #text <= 250 then return text end
-    return text:sub(1, 247) .. "..."
+    local cut = 247
+    while cut > 0 do
+        local nb = text:byte(cut + 1)
+        if nb and nb >= 128 and nb < 192 then
+            cut = cut - 1
+        else
+            break
+        end
+    end
+    while cut > 0 do
+        local b = text:byte(cut)
+        if b and b >= 192 then
+            cut = cut - 1
+        else
+            break
+        end
+    end
+    return text:sub(1, cut) .. "..."
 end
 
 function U.RGBSig(t)
@@ -339,6 +389,7 @@ function U.Leave(b)
     if S.hover == b then S.hover = nil end
     if b and b.isControl then U.SetControlBox(b, U.MeterPalette(S.cfg), false) end
     if GameTooltip:IsOwned(b) then GameTooltip:Hide() end
+    if S.cfg and (S.cfg.meterAutoHide or 1) > 1 and W.ApplyAutoHide then W.ApplyAutoHide() end
 end
 
 function U.TooltipAnchor(owner)
@@ -346,7 +397,8 @@ function U.TooltipAnchor(owner)
     if parent and parent.GetCenter and UIParent and UIParent.GetCenter then
         local fx = parent:GetCenter()
         local ux = UIParent:GetCenter()
-        if fx and ux and fx < ux then return "ANCHOR_RIGHT" end
+        local fs = (parent.GetScale and parent:GetScale()) or 1
+        if fx and ux and fx * fs < ux then return "ANCHOR_RIGHT" end
     end
     return "ANCHOR_LEFT"
 end
@@ -640,7 +692,12 @@ function U.MatchRuns(a, b)
         end
         for name in pairs(other.parts) do if not p.parts[name] then return 3, "Boss or add mix" end end
     end
-    if not ta or not tb then return 2, "Unknown Torment" end
+    if not ta or not tb then
+        if not ta and not tb and not _G.ProjectEbonhold then
+            return 1, fmt("%d %s", x.count, x.count == 1 and "pull" or "pulls")
+        end
+        return 2, "Unknown Torment"
+    end
     return 1, fmt("T%d · %d %s", ta, x.count, x.count == 1 and "pull" or "pulls")
 end
 
@@ -709,23 +766,133 @@ function U.Compare(w, list, old, new, metric, comparable)
     for _, name in ipairs(keys) do U.Entry(list, "Echo · " .. name, prev[name] or 0, cur[name]) end
 end
 
+function U.AddRealHpLine(t, scope)
+    if not scope or not Meter.RealHpSummary then return false end
+    local rh = Meter.RealHpSummary(scope)
+    if rh and (rh.overflow or (rh.excess or 0) > 0 or (rh.capHits or 0) > 0) then
+        t:AddLine(fmt("Real HP drop: %s (logged %s · %d cap hits)", U.Short(rh.dropped), U.Short(rh.logged), rh.capHits or 0), 1, 0.78, 0.25)
+        return true
+    end
+    return false
+end
+
+function U.TooltipTargets(m, part, actorKey, metric, split, limit)
+    if not m or not part or not actorKey or limit <= 0 then return nil, 0 end
+    local byName, total = {}, 0
+    local function ScanVictims(victims)
+        for _, v in pairs(victims or {}) do
+            local amt = 0
+            for k, a in pairs(v.actors or {}) do
+                local src = m.sources and m.sources[k]
+                local grp = not split and src and src.owner or k
+                if grp == actorKey then amt = amt + (a[metric] or 0) end
+            end
+            if amt > 0 then
+                local vName = v.name or "Unknown"
+                local e = byName[vName]
+                if not e then e = { name = vName, amount = 0, mark = v.mark }; byName[vName] = e end
+                e.amount = e.amount + amt
+                if v.mark and (not e.mark or v.mark == 8) then e.mark = v.mark end
+                total = total + amt
+            end
+        end
+    end
+    local function ScanSeg(seg)
+        if not seg then return end
+        if seg.victims then ScanVictims(seg.victims) end
+        if seg.parts then for _, child in pairs(seg.parts) do ScanSeg(child) end end
+        if seg.pulls then for _, p in ipairs(seg.pulls) do ScanSeg(p) end end
+    end
+    ScanSeg(part)
+    local out = {}
+    for _, e in pairs(byName) do out[#out + 1] = e end
+    if #out == 0 then return nil, 0 end
+    table.sort(out, function(a, b)
+        if a.amount ~= b.amount then return a.amount > b.amount end
+        return a.name < b.name
+    end)
+    return out, total
+end
+
+function U.TooltipPets(m, part, ownerKey, field, metric, expandSpells)
+    if not m or not part or not ownerKey then return nil, 0 end
+    local data = field and part[field] or part
+    if not data then return nil, 0 end
+    local byPet, total = {}, 0
+    local function ScanSeg(seg)
+        if not seg then return end
+        if not seg.actors then
+            for _, child in pairs(seg.parts or seg.victims or {}) do ScanSeg(child) end
+            return
+        end
+        for k, a in pairs(seg.actors) do
+            local src = m.sources and m.sources[k]
+            if src and src.owner == ownerKey then
+                local amt = a[metric] or 0
+                if amt > 0 then
+                    local p = byPet[k]
+                    if not p then
+                        p = { key = k, name = src.name or "Pet", amount = 0, spells = {} }
+                        byPet[k] = p
+                    end
+                    p.amount = p.amount + amt
+                    total = total + amt
+                    if expandSpells then
+                        for sid, sp in pairs(a.spells or {}) do
+                            local sa = sp[metric] or 0
+                            if sa > 0 then
+                                p.spells[sid] = (p.spells[sid] or 0) + sa
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    ScanSeg(data)
+    local out = {}
+    for _, p in pairs(byPet) do
+        if expandSpells then
+            local sl = {}
+            for sid, sa in pairs(p.spells) do
+                local sn = m.spells and m.spells[sid] and m.spells[sid].name or ("Spell #" .. tostring(sid))
+                sl[#sl + 1] = { name = sn, amount = sa }
+            end
+            table.sort(sl, function(a, b)
+                if a.amount ~= b.amount then return a.amount > b.amount end
+                return a.name < b.name
+            end)
+            p.spellList = sl
+        end
+        out[#out + 1] = p
+    end
+    if #out == 0 then return nil, 0 end
+    table.sort(out, function(a, b)
+        if a.amount ~= b.amount then return a.amount > b.amount end
+        return a.name < b.name
+    end)
+    return out, total
+end
+
 function U.TopAbilities(w, t, d, cap)
     local limit = cap or S.cfg.meterTop
-    if limit == 0 or not (d.key or d.part or d.rec) then return end
+    if limit == 0 or not (d.key or d.part or d.rec) then return 0 end
     local r = d.rec or w.rec
     local m = r and r.meter
-    if not m then return end
+    if not m then return 0 end
     local view = w.view
     local selected = d.key or d.part ~= nil or view.incoming or m.player
-    if not selected then return end
+    if not selected then return 0 end
     local part = d.part or (d.key and (w.enemy and w.enemy.victim or w.part)) or m
     local metric = S.cfg.meterRaw and "raw" or "effective"
     local field = d.rowField or view.field
     local spells, total = Meter.Rows(m, part, selected, not d.rec and S.cfg.meterSplitPets, metric, nil, field)
-    if total <= 0 then return end
+    if total <= 0 then return 0 end
+    local shown = 0
     for i = 1, math.min(limit, #spells) do
         local s = spells[i]
         if s[metric] == 0 then break end
+        shown = shown + 1
         local isHeal = field == "healing" or field == "received" or field == "receivedBy"
         local school = not isHeal and U.DamageSchool(s.school)
         local color = S.cfg.meterSchoolColors and school
@@ -735,14 +902,19 @@ function U.TopAbilities(w, t, d, cap)
             t:AddDoubleLine(i .. ". " .. s.name, label, color.r, color.g, color.b, color.r, color.g, color.b)
         else t:AddDoubleLine(i .. ". " .. s.name, label, 1, 1, 1, 1, 1, 1) end
     end
+    return #spells - shown
 end
 
 function U.Tooltip(b)
     S.hover = b
     if b and b.isControl then U.SetControlBox(b, U.MeterPalette(S.cfg), true) end
     local w = b.win or S.win1
+    if S.cfg and (S.cfg.meterAutoHide or 1) > 1 and W.ApplyAutoHide then W.ApplyAutoHide() end
     local view, cfg = w.view, S.cfg
     local t, data = GameTooltip, b.data
+    local shift = IsShiftKeyDown and IsShiftKeyDown() or false
+    local ctrl = IsControlKeyDown and IsControlKeyDown() or false
+    local alt = IsAltKeyDown and IsAltKeyDown() or false
     t:SetOwner(b, U.TooltipAnchor(b))
     t:ClearLines()
     if not data then
@@ -751,6 +923,8 @@ function U.Tooltip(b)
             t:AddDoubleLine("Totals", cfg.meterRaw and "Raw" or "Effective")
             t:AddDoubleLine("Pets", cfg.meterSplitPets and "Split" or "Merged")
             t:AddDoubleLine("Rate basis", cfg.meterActiveTime ~= false and "Active time" or "Segment time")
+        elseif b == w.frame.headTip and w.part then
+            U.AddRealHpLine(t, w.part)
         end
     else
         t:AddLine(data.name)
@@ -789,7 +963,7 @@ function U.Tooltip(b)
         if data.raw then
             t:AddDoubleLine("Raw / effective", Comma(data.raw) .. " / " .. Comma(data.effective or 0))
             local diff = data.raw - (data.effective or 0)
-            if view.heal then
+            if view.heal or view.report == "overheal" then
                 local ohPct = data.raw > 0 and (diff * 100 / data.raw) or 0
                 t:AddDoubleLine("Overhealing", fmt("%s (%.1f%%)", Comma(diff), ohPct))
             else
@@ -806,6 +980,7 @@ function U.Tooltip(b)
             t:AddDoubleLine("Uptime", data.right, .72, .75, .80, .45, 1, .67)
         elseif data.amount then
             local rateLabel = w.enemy and "DPS" or view.rate
+            local extraSpells, hasTargets, hasPets = 0, false, false
             if data.key and data.sec and data.sec > 0 and not w.enemy and w.page == "Live" then
                 local part = w.part
                 local r = w.rec
@@ -839,7 +1014,55 @@ function U.Tooltip(b)
             else
                 t:AddDoubleLine(fmt("%.2fs", data.sec or 0), data.sec and data.sec > 0 and (Comma(data.amount / data.sec) .. " " .. rateLabel) or "Instant")
             end
-            if w.page ~= "Compare" then U.TopAbilities(w, t, data) end
+            if w.page ~= "Compare" then
+                extraSpells = U.TopAbilities(w, t, data, shift and 30 or cfg.meterTop) or 0
+            end
+            if data.key and not w.enemy and w.page == "Live" and not view.buffs and not view.report and w.rec and w.rec.meter and w.part then
+                local m, part = w.rec.meter, w.part
+                local metric = cfg.meterRaw and "raw" or "effective"
+                local field = data.rowField or view.field
+                if not field then
+                    local targets, tTotal = U.TooltipTargets(m, part, data.key, metric, cfg.meterSplitPets, ctrl and 15 or 2)
+                    if targets and #targets > 0 then
+                        hasTargets = true
+                        local lim = ctrl and 15 or 2
+                        t:AddLine(ctrl and "Targets (all)" or "Targets", .72, .75, .80)
+                        for i = 1, math.min(lim, #targets) do
+                            local tg = targets[i]
+                            local tag = (tg.mark and C.markTags[tg.mark] and (C.markTags[tg.mark] .. " ")) or ""
+                            t:AddDoubleLine("  " .. tag .. tg.name, fmt("%s  %.1f%%", U.Short(tg.amount), tTotal > 0 and tg.amount * 100 / tTotal or 0), .92, .94, .98, .82, .85, .90)
+                        end
+                    end
+                end
+                if not cfg.meterSplitPets then
+                    local pets, pTotal = U.TooltipPets(m, part, data.key, field, metric, alt)
+                    if pets and #pets > 0 then
+                        hasPets = true
+                        local lim = alt and #pets or 2
+                        t:AddLine(alt and "Pets (expanded)" or "Pets", .72, .75, .80)
+                        for i = 1, math.min(lim, #pets) do
+                            local pt = pets[i]
+                            local pct = data.amount > 0 and (pt.amount * 100 / data.amount) or (pTotal > 0 and pt.amount * 100 / pTotal or 0)
+                            t:AddDoubleLine("  " .. pt.name, fmt("%s  %.1f%%", U.Short(pt.amount), pct), .92, .94, .98, .68, .86, 1)
+                            if alt and pt.spellList then
+                                for j = 1, math.min(5, #pt.spellList) do
+                                    local sp = pt.spellList[j]
+                                    t:AddDoubleLine("    " .. sp.name, U.Short(sp.amount), .72, .75, .80, .72, .75, .80)
+                                end
+                            end
+                        end
+                    end
+                end
+                U.AddRealHpLine(t, part)
+            end
+            if extraSpells > 0 or hasTargets or hasPets then
+                data._modHint = "Hold Shift: all spells · Ctrl: targets · Alt: pets"
+            else
+                data._modHint = nil
+            end
+        end
+        if (data.capHits or 0) > 0 then
+            t:AddLine(fmt("Server cap hits: %d (at 32-bit cap)", data.capHits), 1, 0.78, 0.25)
         end
         if data.rec then
             local r = data.rec
@@ -847,8 +1070,15 @@ function U.Tooltip(b)
             if r.clearSeconds and r.clearSeconds > 0 then
                 t:AddDoubleLine("Clear time", U.FormatDuration(r.clearSeconds), .72, .75, .80, 1, 1, 1)
             end
-            if r.build then t:AddLine(fmt("Item level %.1f · %d Echoes", r.build.avgIlvl or 0, r.build.echoes and r.build.echoes.uniqueCount or 0)) end
-            if not r.meter then t:AddLine("Log only: personal raw damage, no ability details.") end
+            if r.build then
+                local echoCount = r.build.echoes and r.build.echoes.uniqueCount or 0
+                local echoStr = (echoCount > 0 or _G.ProjectEbonhold) and fmt(" · %d Echoes", echoCount) or ""
+                t:AddLine(fmt("Item level %.1f%s", r.build.avgIlvl or 0, echoStr))
+            end
+            if not r.meter then t:AddLine("Log only: personal raw damage, no ability details.") else U.AddRealHpLine(t, r.meter) end
+        end
+        if data.part and not data.rec then
+            U.AddRealHpLine(t, data.part)
         end
         if data.best then
             local best = data.best
@@ -891,7 +1121,8 @@ function U.Tooltip(b)
                 t:AddLine((w.page == "Diff" and "Baseline: " or "Before: ") .. data.before, .8, .8, .8, true)
                 t:AddLine((w.page == "Diff" and "Selected: " or "After: ") .. data.after, .8, 1, .8, true)
             end
-            if data.hint then t:AddLine(data.hint, .68, .82, 1, true) end
+            local footHint = data.hint and data._modHint and (data.hint .. " · " .. data._modHint) or data.hint or data._modHint
+            if footHint then t:AddLine(footHint, .68, .82, 1, true) end
         end
         if data.part and data.part.best then t:AddLine("New Boss PB · " .. data.part.best, .45, 1, .67) end
         if data.rec and data.rec.best then t:AddLine("New Instance PB · " .. data.rec.best, .45, 1, .67) end
@@ -904,17 +1135,21 @@ end
 -- ---------------------------------------------------------------------------
 
 function R.targets(w, list, m, part, metric)
-    local total, detailed = 0, false
+    local total, detailed, tFilter = 0, false, w.targetFilter or 1
     local function AddTargets(p, victims, boss)
         for i, v in pairs(victims) do
-            local label = (part == m and p.number .. "." or "") .. i .. "  " .. v.name
-            local d = U.Entry(list, label, U.Short(v[metric]))
-            d.value, d.raw, d.effective = v[metric], v.raw, v.effective
-            if v.actors then d.victim, d.pull, d.boss, detailed = v, p, boss, true end
-            d.hint = fmt("%sPull %d · %s\nYou + pets: %s · Group: %s\n%s", boss and "Boss · " or "", p.number, p.name,
-                Comma(metric == "raw" and v.myRaw or v.myEffective), Comma(v[metric]),
-                v.actors and "Click for player damage and DPS" or "No player breakdown in this recording")
-            total = total + d.value
+            local mk = v.mark
+            if (tFilter == 1) or (tFilter == 2 and mk == 8) or (tFilter == 3 and mk and mk >= 1) then
+                local mTag = (mk and C.markTags[mk]) and (C.markTags[mk] .. " ") or ""
+                local label = (part == m and p.number .. "." or "") .. i .. "  " .. mTag .. v.name
+                local d = U.Entry(list, label, U.Short(v[metric]))
+                d.value, d.raw, d.effective = v[metric], v.raw, v.effective
+                if v.actors then d.victim, d.pull, d.boss, detailed = v, p, boss, true end
+                d.hint = fmt("%sPull %d · %s\nYou + pets: %s · Group: %s\n%s", boss and "Boss · " or "", p.number, p.name,
+                    Comma(metric == "raw" and v.myRaw or v.myEffective), Comma(v[metric]),
+                    v.actors and "Click for player damage and DPS" or "No player breakdown in this recording")
+                total = total + d.value
+            end
         end
     end
     local function AddPull(p)
@@ -957,24 +1192,31 @@ function R.survival(w, list, m, part, metric)
 end
 
 function R.utility(w, list, m, part)
-    local kicks, dispels = 0, 0
+    local kicks, dispels, potions = 0, 0, 0
     for _, e in pairs(part.utility or {}) do
-        local who = m.sources[e.key].name
+        local who = m.sources[e.key] and m.sources[e.key].name or "Unknown"
         local d = U.Entry(list, e.name .. " · " .. who, e.action, e.count)
-        d.iconId, d.value = e.extraId, e.count
-        d.hint = fmt("%s used %s (#%d) on %s (#%d)", who, e.spell, e.id, e.name, e.extraId)
-        if e.action == "Kick" then kicks = kicks + e.count else dispels = dispels + e.count end
+        d.iconId, d.value = e.extraId or e.id, e.count
+        if e.action == "Potion" then
+            d.hint = fmt("%s drank %s (#%d)", who, e.spell, e.id)
+            potions = potions + e.count
+        else
+            d.hint = fmt("%s used %s (#%d) on %s (#%d)", who, e.spell, e.id, e.name, e.extraId)
+            if e.action == "Kick" then kicks = kicks + e.count else dispels = dispels + e.count end
+        end
     end
     table.sort(list, U.Descending)
-    w.headTip = "Successful group interrupts, dispels and steals · Hover for who used what"
-    return fmt("%d interrupts · %d dispels / steals", kicks, dispels)
+    w.headTip = "Successful group interrupts, dispels, steals and potions · Hover for who used what"
+    local potStr = potions > 0 and fmt(" · %d %s", potions, potions == 1 and "potion" or "potions") or ""
+    return fmt("%d interrupts · %d dispels / steals%s", kicks, dispels, potStr)
 end
 
 function R.procs(w, list, m, part, metric, sec)
     local spells, total = Meter.Rows(m, part, m.player, true, metric)
     local nameCounts, procCountTotal, procDmgTotal = {}, 0, 0
+    local nonEH = not _G.ProjectEbonhold
     for _, s in ipairs(spells) do
-        if s.kind == "Echo" or s.kind == "Affix" then
+        if s.kind == "Echo" or s.kind == "Affix" or (nonEH and s.kind == "Other" and type(s.id) == "number" and s.id >= 100000) then
             local counts = part.procs and part.procs[s.id]
             local n = counts and (counts.casts or counts.auras or counts.direct)
             local count = n and (counts.casts and "" or "~") .. (n < 100000 and n or ns.FormatShort(n)) or "-"
@@ -1020,6 +1262,290 @@ function R.damageType(w, list, m, part, metric)
     table.sort(list, U.Descending)
     w.headTip = w.byOrigin and "Click Origin to switch to damage schools" or "Click School to switch to origins"
     return fmt("%s · %s", w.byOrigin and "By origin" or "By school", U.Short(total))
+end
+
+function R.absorbs(w, list, m, part, _, sec)
+    local healData = part and part.healing
+    if not healData or not healData.actors then
+        w.headTip = "Damage prevented by shields and absorbs"
+        return "0 absorbed", 0
+    end
+    local split = S.cfg and S.cfg.meterSplitPets
+    if w.actor then
+        local bySpell, total = {}, 0
+        for k, a in pairs(healData.actors) do
+            local src = m.sources and m.sources[k]
+            local grp = not split and src and src.owner or k
+            if grp == w.actor then
+                for sid, sp in pairs(a.spells or {}) do
+                    local amt = sp.absorbs or 0
+                    if amt > 0 then
+                        local e = bySpell[sid]
+                        if not e then e = { amount = 0, hits = 0 }; bySpell[sid] = e end
+                        e.amount = e.amount + amt
+                        e.hits = e.hits + (sp.hits or 0)
+                        total = total + amt
+                    end
+                end
+            end
+        end
+        for sid, e in pairs(bySpell) do
+            local sName = (m.spells and m.spells[sid] and m.spells[sid].name) or (GetSpellInfo and GetSpellInfo(sid)) or ("Spell #" .. tostring(sid))
+            local d = U.Entry(list, sName, U.Short(e.amount), U.Percent(e.amount, total))
+            d.value, d.iconId, d.absorbs = e.amount, type(sid) == "number" and sid or nil, e.amount
+            d.hint = fmt("%s absorbed · %d hits\nRight-click to go back", Comma(e.amount), e.hits)
+        end
+        table.sort(list, U.Descending)
+        local who = (m.sources and m.sources[w.actor] and m.sources[w.actor].name) or "Unknown"
+        w.headTip = "Shield spells by absorbed damage · Right-click to go back"
+        return fmt("%s absorbed", U.Short(total)), list[1] and list[1].value or 0, who
+    end
+    local byActor, total = {}, 0
+    for k, a in pairs(healData.actors) do
+        local amt = a.absorbs or 0
+        if amt > 0 then
+            local src = m.sources and m.sources[k]
+            local grp = not split and src and src.owner or k
+            byActor[grp] = (byActor[grp] or 0) + amt
+            total = total + amt
+        end
+    end
+    for grp, amt in pairs(byActor) do
+        local src = m.sources and m.sources[grp]
+        local d = U.Entry(list, src and src.name or "Unknown", U.Short(amt), U.Percent(amt, total))
+        d.key, d.value, d.absorbs, d.class = grp, amt, amt, src and src.classToken
+        d.hint = fmt("%s absorbed (%s)\nClick to inspect shield spells", Comma(amt), U.Percent(amt, total))
+    end
+    table.sort(list, U.Descending)
+    w.headTip = "Damage prevented by shields and absorbs · Click a player to inspect shield spells"
+    return fmt("%s absorbed · %s/s", U.Short(total), sec and sec > 0 and U.Rate(total, sec) or "0"), list[1] and list[1].value or 0
+end
+
+function R.overheal(w, list, m, part)
+    local healData = part and part.healing
+    if not healData or not healData.actors then
+        w.headTip = "Overhealing done by player and spell"
+        return "OH 0 · 0.0%", 0
+    end
+    local split = S.cfg and S.cfg.meterSplitPets
+    if w.actor then
+        local bySpell, totalOH, totalRaw = {}, 0, 0
+        for k, a in pairs(healData.actors) do
+            local src = m.sources and m.sources[k]
+            local grp = not split and src and src.owner or k
+            if grp == w.actor then
+                for sid, sp in pairs(a.spells or {}) do
+                    local raw, eff = sp.raw or 0, sp.effective or 0
+                    local oh = math.max(0, raw - eff)
+                    if oh > 0 then
+                        local e = bySpell[sid]
+                        if not e then e = { oh = 0, raw = 0, eff = 0 }; bySpell[sid] = e end
+                        e.oh = e.oh + oh
+                        e.raw = e.raw + raw
+                        e.eff = e.eff + eff
+                        totalOH = totalOH + oh
+                        totalRaw = totalRaw + raw
+                    end
+                end
+            end
+        end
+        for sid, e in pairs(bySpell) do
+            local sName = (m.spells and m.spells[sid] and m.spells[sid].name) or (GetSpellInfo and GetSpellInfo(sid)) or ("Spell #" .. tostring(sid))
+            local pct = e.raw > 0 and (e.oh * 100 / e.raw) or 0
+            local d = U.Entry(list, sName, U.Short(e.oh), fmt("%.1f%%", pct))
+            d.value, d.iconId, d.raw, d.effective = e.oh, type(sid) == "number" and sid or nil, e.raw, e.eff
+            d.hint = fmt("Overheal %s of %s raw (%.1f%%)\nRight-click to go back", Comma(e.oh), Comma(e.raw), pct)
+        end
+        table.sort(list, U.Descending)
+        local who = (m.sources and m.sources[w.actor] and m.sources[w.actor].name) or "Unknown"
+        w.headTip = "Overhealing by spell · Right-click to go back"
+        return fmt("OH %s · %.1f%%", U.Short(totalOH), totalRaw > 0 and (totalOH * 100 / totalRaw) or 0), list[1] and list[1].value or 0, who
+    end
+    local byActor, totalOH, totalRaw = {}, 0, 0
+    for k, a in pairs(healData.actors) do
+        local raw, eff = a.raw or 0, a.effective or 0
+        local oh = math.max(0, raw - eff)
+        totalRaw = totalRaw + raw
+        if oh > 0 then
+            local src = m.sources and m.sources[k]
+            local grp = not split and src and src.owner or k
+            local e = byActor[grp]
+            if not e then e = { oh = 0, raw = 0, eff = 0 }; byActor[grp] = e end
+            e.oh = e.oh + oh
+            e.raw = e.raw + raw
+            e.eff = e.eff + eff
+            totalOH = totalOH + oh
+        end
+    end
+    for grp, e in pairs(byActor) do
+        local src = m.sources and m.sources[grp]
+        local pct = e.raw > 0 and (e.oh * 100 / e.raw) or 0
+        local d = U.Entry(list, src and src.name or "Unknown", U.Short(e.oh), fmt("%.1f%%", pct))
+        d.key, d.value, d.raw, d.effective, d.class = grp, e.oh, e.raw, e.eff, src and src.classToken
+        d.hint = fmt("Overheal %s of %s raw (%.1f%%)\nClick to inspect spells", Comma(e.oh), Comma(e.raw), pct)
+    end
+    table.sort(list, U.Descending)
+    w.headTip = "Overhealing done by player · Click a player to inspect spells"
+    return fmt("OH %s · %.1f%%", U.Short(totalOH), totalRaw > 0 and (totalOH * 100 / totalRaw) or 0), list[1] and list[1].value or 0
+end
+
+function R.debuffs(w, list, m, part, _, sec)
+    local scope = part or m
+    local map = scope and scope.debuffs
+    if not map then
+        w.headTip = "Debuff uptime on hostile targets during combat"
+        return "0 debuffs", 0
+    end
+    local live = not (w.rec and w.rec.finalized)
+    local now = live and (GetTime and GetTime() or 0) or 0
+    for id, e in pairs(map) do
+        local active = (e.secs or 0) + ((live and e.since) and math.max(0, now - e.since) or 0)
+        local clamped = (sec and sec > 0) and math.min(active, sec) or active
+        local d = U.Entry(list, e.name or ("Spell #" .. tostring(id)), fmt("%.1fs", active), sec and sec > 0 and U.Percent(clamped, sec) or "0.0%")
+        d.value, d.iconId = active, type(id) == "number" and id or nil
+        local who = (e.src and m and m.sources and m.sources[e.src] and m.sources[e.src].name) or "Unknown"
+        d.hint = fmt("Caster: %s\nApplications: %d\nActive: %.2fs / %.2fs", who, e.apps or 0, active, sec or 0)
+    end
+    table.sort(list, U.Descending)
+    w.headTip = "Debuff uptime on hostile targets · Hover for applications and caster"
+    local peak = (sec and sec > 0) and sec or (list[1] and list[1].value or 0)
+    return fmt("%d %s · %.1fs", #list, #list == 1 and "debuff" or "debuffs", sec or 0), peak
+end
+
+function R.cooldowns(w, list, m, part, _, sec)
+    local scope = part or m
+    local cds = scope and scope.cooldowns
+    if not cds then
+        w.headTip = "Defensive and major raid cooldowns used"
+        return "0 cooldowns used", 0
+    end
+    local eventsByKey = {}
+    local function CollectEvents(evs)
+        for _, ev in ipairs(evs or {}) do
+            local k = tostring(ev.key) .. ":" .. tostring(ev.id)
+            local ts = eventsByKey[k]
+            if not ts then ts = {}; eventsByKey[k] = ts end
+            ts[#ts + 1] = U.ShortTime(ev.t) or fmt("%.1fs", ev.t or 0)
+        end
+    end
+    if part and part ~= m then
+        CollectEvents(part.cdEvents)
+    elseif m then
+        if m.cdEvents then CollectEvents(m.cdEvents) end
+        if m.pulls then for _, p in ipairs(m.pulls) do CollectEvents(p.cdEvents) end end
+    end
+    local total = 0
+    for actorKey, spells in pairs(cds) do
+        local src = m and m.sources and m.sources[actorKey]
+        local who = src and src.name or "Unknown"
+        for spellId, count in pairs(spells) do
+            if count and count > 0 then
+                local sName = (m and m.spells and m.spells[spellId] and m.spells[spellId].name) or (GetSpellInfo and GetSpellInfo(spellId)) or ("Spell #" .. tostring(spellId))
+                local ppm = sec and sec > 0 and fmt("%.1f/m", count * 60 / sec) or "-"
+                local d = U.Entry(list, sName .. " · " .. who, tostring(count), ppm)
+                d.value, d.iconId, d.class = count, type(spellId) == "number" and spellId or nil, src and src.classToken
+                local ts = eventsByKey[tostring(actorKey) .. ":" .. tostring(spellId)]
+                d.hint = fmt("%s used %s (#%d) × %d%s", who, sName, spellId, count, (ts and #ts > 0) and ("\nTimestamps: " .. table.concat(ts, ", ")) or "")
+                total = total + count
+            end
+        end
+    end
+    table.sort(list, U.Descending)
+    w.headTip = "Defensive and major raid cooldowns used · Hover for timestamps"
+    return fmt("%d %s used", total, total == 1 and "cooldown" or "cooldowns"), list[1] and list[1].value or 0
+end
+
+function R.avoidable(w, list, m, part, metric)
+    local scope = part or m
+    local es = scope and scope.enemySpells
+    if not es then
+        w.headTip = "Enemy abilities by damage dealt · Click a spell to see victims"
+        return "0 spells · 0", 0
+    end
+    if w.avoidSpell and es[w.avoidSpell] then
+        local entry = es[w.avoidSpell]
+        local spTotal = entry[metric] or 0
+        for dest, v in pairs(entry.victims or {}) do
+            local src = m and m.sources and m.sources[dest]
+            local who = src and src.name or tostring(dest)
+            local amt = v[metric] or 0
+            local d = U.Entry(list, who, U.Short(amt), U.Percent(amt, spTotal))
+            d.value, d.class, d.raw, d.effective, d.hits, d.peak = amt, src and src.classToken, v.raw, v.effective, v.hits, v.max
+            d.hint = fmt("Hits: %d · Max hit: %s\nTotal: %s (Raw: %s)\nRight-click to go back", v.hits or 0, Comma(v.max or 0), Comma(v.effective or 0), Comma(v.raw or 0))
+        end
+        table.sort(list, U.Descending)
+        w.headTip = "Players hit by " .. (entry.name or "spell") .. " · Right-click to go back"
+        return fmt("%s · %d hits", U.Short(spTotal), entry.hits or 0), list[1] and list[1].value or 0, entry.name or "Enemy spell"
+    end
+    w.avoidSpell = nil
+    local total = 0
+    for id, entry in pairs(es) do
+        local amt = entry[metric] or 0
+        if amt > 0 then
+            local vCount = 0
+            for _ in pairs(entry.victims or {}) do vCount = vCount + 1 end
+            local d = U.Entry(list, entry.name or "Unknown", U.Short(amt))
+            d.avoidSpell, d.value, d.school, d.iconId = id, amt, entry.school, type(id) == "number" and id or nil
+            d.raw, d.effective, d.hits = entry.raw, entry.effective, entry.hits
+            d.hint = fmt("Hits: %d · Players hit: %d\nClick to see which players got hit", entry.hits or 0, vCount)
+            total = total + amt
+        end
+    end
+    for _, d in ipairs(list) do d.right = U.Percent(d.value, total) end
+    table.sort(list, U.Descending)
+    w.headTip = "Enemy abilities by damage dealt · Click a spell to see which players got hit"
+    return fmt("%d %s · %s", #list, #list == 1 and "spell" or "spells", U.Short(total)), list[1] and list[1].value or 0
+end
+
+function R.threat(w, list)
+    w.headTip = "Live threat against your current target"
+    if not UnitExists or not UnitExists("target") or not UnitDetailedThreatSituation then
+        return "No target", 0
+    end
+    if UnitCanAttack and not UnitCanAttack("player", "target") then
+        return "Friendly target", 0
+    end
+    local seen = {}
+    local function CheckUnit(unit)
+        if not UnitExists(unit) then return end
+        local key = (UnitGUID and UnitGUID(unit)) or (UnitName and UnitName(unit)) or unit
+        if seen[key] then return end
+        local isTanking, status, scaledpct, rawpct, threatvalue = UnitDetailedThreatSituation(unit, "target")
+        if threatvalue == nil and scaledpct == nil and not isTanking then return end
+        seen[key] = true
+        local tv = (threatvalue or 0) / 100
+        local pct = scaledpct or rawpct or 0
+        if tv <= 0 and pct <= 0 and not isTanking then return end
+        local name = (UnitName and UnitName(unit)) or unit
+        local class = UnitClass and select(2, UnitClass(unit))
+        local tag, tint = "", nil
+        if isTanking or status == 3 then
+            tag, tint = " [TANK]", S.palette and S.palette.danger or {0.82, 0.24, 0.28}
+        elseif status == 2 then
+            tag, tint = " [PULL]", S.palette and S.palette.warn or {0.98, 0.80, 0.44}
+        elseif status == 1 then
+            tag, tint = " [HIGH]", S.palette and S.palette.warn or {0.98, 0.80, 0.44}
+        end
+        local d = U.Entry(list, name .. tag, U.Short(tv), fmt("%.0f%%", pct))
+        d.value, d.rawThreat, d.class, d.tint = tv, tv, class, tint
+        d.hint = fmt("%s\nThreat: %s (%.1f%%)%s", name, Comma(tv), pct,
+            (isTanking or status == 3) and "\nCurrently tanking target" or (status == 2 and "\nPulling aggro!" or ""))
+    end
+    CheckUnit("player")
+    CheckUnit("pet")
+    local raid = GetNumRaidMembers and GetNumRaidMembers() or 0
+    if raid > 0 then
+        for i = 1, raid do CheckUnit("raid" .. i); CheckUnit("raidpet" .. i) end
+    else
+        local party = GetNumPartyMembers and GetNumPartyMembers() or 0
+        for i = 1, party do CheckUnit("party" .. i); CheckUnit("partypet" .. i) end
+    end
+    table.sort(list, function(a, b)
+        if (a.rawThreat or 0) ~= (b.rawThreat or 0) then return (a.rawThreat or 0) > (b.rawThreat or 0) end
+        return a.name < b.name
+    end)
+    local tName = (UnitName and UnitName("target")) or "Target"
+    return fmt("%s · %d %s", tName, #list, #list == 1 and "unit" or "units"), list[1] and list[1].value or 0
 end
 
 function R.DeathRows(w, list, rec)
@@ -1418,10 +1944,27 @@ function Meter.BuildReportLines(winState, maxLines, forDiscord)
         local body = table.concat(lines, "\n")
         return { "```\n" .. body .. "\n```" }
     end
-    -- Hard cap chat report to 6 lines (header + top 5)
-    while #lines > 6 do lines[#lines] = nil end
+    local cap = math.max(1, math.min(25, math.floor(limit or 5))) + 1
+    while #lines > cap do lines[#lines] = nil end
     for i = 1, #lines do lines[i] = U.SafeChatLine(lines[i]) end
     return lines
+end
+
+function U.GetJoinedChannels()
+    local out = {}
+    if not GetChannelList then return out end
+    local raw = { GetChannelList() }
+    local i = 1
+    while i <= #raw do
+        local id, name = raw[i], raw[i + 1]
+        if type(id) == "number" and type(name) == "string" and name ~= "" then
+            out[#out + 1] = { id = id, name = name, label = fmt("%d. %s", id, name), value = "CHANNEL:" .. id }
+            if type(raw[i + 2]) == "boolean" then i = i + 3 else i = i + 2 end
+        else
+            i = i + 1
+        end
+    end
+    return out
 end
 
 function W.EnsureCopyModal()
@@ -1429,7 +1972,7 @@ function W.EnsureCopyModal()
     local f = CreateFrame("Frame", "TrashedCopyFrame", UIParent)
     f:SetWidth(520); f:SetHeight(310)
     f:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
-    f:SetFrameStrata("DIALOG")
+    f:SetFrameStrata("FULLSCREEN_DIALOG")
     f:SetToplevel(true)
     f:SetClampedToScreen(true)
     f:EnableMouse(true)
@@ -1463,6 +2006,7 @@ function W.EnsureCopyModal()
     local eb = CreateFrame("EditBox", "TrashedCopyEditBox", scroll)
     eb:SetMultiLine(true)
     eb:SetAutoFocus(true)
+    if eb.SetMaxLetters then eb:SetMaxLetters(0) end
     eb:SetWidth(468); eb:SetHeight(250)
     eb:SetScript("OnEscapePressed", function() f:Hide() end)
     if scroll.SetScrollChild then scroll:SetScrollChild(eb) end
@@ -1474,7 +2018,7 @@ function W.EnsureCopyModal()
     return f
 end
 
-function W.OpenCopyModal(w)
+function W.OpenCopyModal(w, limit)
     local f = W.EnsureCopyModal()
     local pal = U.MeterPalette(S.cfg)
     local snap = ns.db and ns.db.pixelSnap
@@ -1491,20 +2035,32 @@ function W.OpenCopyModal(w)
     f.close.label:SetTextColor(unpack(pal.ink))
     f.editBox:SetFont(S.face or ns.UIFont(false), 11, "")
     f.editBox:SetTextColor(unpack(pal.ink))
-    local lines = Meter.BuildReportLines(w, 10, true)
+    local count = limit or (S.cfg and S.cfg.meterReportLines) or 10
+    local lines = Meter.BuildReportLines(w, count, true)
     f.editBox:SetText(table.concat(lines, "\n"))
+    if f.scroll and f.scroll.UpdateScrollChildRect then f.scroll:UpdateScrollChildRect() end
     f:Show()
     if f.Raise then f:Raise() end
     if f.editBox.HighlightText then f.editBox:HighlightText() end
     if f.editBox.SetFocus then f.editBox:SetFocus() end
 end
 
-function W.SendReport(w, channel)
+function W.CancelReportQueue()
+    S.reportQueue = nil
+    if S.reportFrame then S.reportFrame:SetScript("OnUpdate", nil) end
+end
+
+function W.ReportTo(w, channel, target, limit)
+    local cfg = S.cfg
+    local linesCount = math.max(1, math.min(25, math.floor(limit or (cfg and cfg.meterReportLines) or 5)))
+    if type(channel) == "string" and channel:sub(1, 8) == "CHANNEL:" then
+        target = tonumber(channel:sub(9))
+        channel = "CHANNEL"
+    end
     if channel == "DISCORD" then
-        W.OpenCopyModal(w)
+        W.OpenCopyModal(w, linesCount)
         return
     end
-    local target
     if channel == "PARTY" then
         if (GetNumPartyMembers and GetNumPartyMembers() or 0) == 0 and (GetNumRaidMembers and GetNumRaidMembers() or 0) == 0 then
             DEFAULT_CHAT_FRAME:AddMessage("Trashed: you are not in a party.")
@@ -1521,20 +2077,408 @@ function W.SendReport(w, channel)
             return
         end
     elseif channel == "WHISPER" then
-        if not (UnitExists and UnitExists("target") and UnitIsPlayer and UnitIsPlayer("target")) then
-            DEFAULT_CHAT_FRAME:AddMessage("Trashed: target a player to whisper report.")
+        if type(target) == "string" then target = target:match("^%s*(.-)%s*$") end
+        if not target or target == "" then
+            if UnitExists and UnitExists("target") and UnitIsPlayer and UnitIsPlayer("target")
+                and not (UnitIsEnemy and UnitIsEnemy("player", "target")) then
+                target = UnitName("target")
+            elseif cfg and type(cfg.meterReportWhisper) == "string" and cfg.meterReportWhisper ~= "" then
+                target = cfg.meterReportWhisper
+            end
+        end
+        if not target or target == "" then
+            DEFAULT_CHAT_FRAME:AddMessage("Trashed: enter or target a player name to whisper.")
             return
         end
-        target = UnitName("target")
-        if not target then
-            DEFAULT_CHAT_FRAME:AddMessage("Trashed: target has no name.")
+        if cfg then cfg.meterReportWhisper = target end
+    elseif channel == "CHANNEL" then
+        local chId = tonumber(target)
+        if not chId or chId <= 0 then
+            DEFAULT_CHAT_FRAME:AddMessage("Trashed: invalid custom channel.")
             return
+        end
+        if GetChannelName then
+            local id = GetChannelName(chId)
+            if not id or id <= 0 then
+                DEFAULT_CHAT_FRAME:AddMessage("Trashed: you are not in channel " .. tostring(chId) .. ".")
+                return
+            end
+            chId = id
+        end
+        target = chId
+    end
+    W.CancelReportQueue()
+    if not SendChatMessage then return end
+    local lines = Meter.BuildReportLines(w, linesCount, false)
+    if #lines == 0 then return end
+    SendChatMessage(U.SafeChatLine(lines[1]), channel, nil, target)
+    if #lines > 1 then
+        if not S.reportFrame then S.reportFrame = CreateFrame("Frame") end
+        S.reportQueue = { lines = lines, idx = 2, channel = channel, target = target, elapsed = 0 }
+        S.reportFrame:SetScript("OnUpdate", function(self, dt)
+            local q = S.reportQueue
+            if not q or not SendChatMessage then
+                S.reportQueue = nil
+                self:SetScript("OnUpdate", nil)
+                return
+            end
+            q.elapsed = q.elapsed + (dt or 0)
+            if q.elapsed < 0.3 then return end
+            q.elapsed = 0
+            local line = q.lines[q.idx]
+            if line then
+                SendChatMessage(U.SafeChatLine(line), q.channel, nil, q.target)
+            end
+            q.idx = q.idx + 1
+            if q.idx > #q.lines then
+                S.reportQueue = nil
+                self:SetScript("OnUpdate", nil)
+            end
+        end)
+    end
+end
+
+function W.SendReport(w, channel)
+    return W.ReportTo(w, channel)
+end
+
+function W.EnsureReportModal()
+    if S.reportModal then return S.reportModal end
+    local f = CreateFrame("Frame", "TrashedReportModal", UIParent)
+    f:SetWidth(324); f:SetHeight(220)
+    f:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
+    f:SetFrameStrata("FULLSCREEN_DIALOG")
+    f:SetToplevel(true)
+    f:SetClampedToScreen(true)
+    f:EnableMouse(true)
+    f:SetMovable(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", function(self) if not InCombatLockdown() then self:StartMoving() end end)
+    f:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+    f.box = ns.MakeBox(f, 0, "OVERLAY")
+    f.pills = {}
+    f.selected = "PARTY"
+
+    f.title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    f.title:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -10)
+    f.title:SetText("Report Meter")
+    ns.SetShadow(f.title)
+
+    local function MakeBtn(label, w, h, onClick)
+        local b = CreateFrame("Button", nil, f)
+        b:SetWidth(w); b:SetHeight(h)
+        b.box = ns.MakeBox(b, 0, "OVERLAY")
+        b.label = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
+        b.label:SetText(label)
+        ns.SetShadow(b.label)
+        b:SetHighlightTexture(ns.WHITE)
+        b:GetHighlightTexture():SetVertexColor(1, 1, 1, .12)
+        b:SetScript("OnClick", onClick)
+        return b
+    end
+
+    f.close = MakeBtn("×", 22, 20, function() f:Hide() end)
+    f.close:SetPoint("TOPRIGHT", f, "TOPRIGHT", -10, -8)
+
+    f.whisperLbl = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    f.whisperLbl:SetText("Whisper:")
+    ns.SetShadow(f.whisperLbl)
+
+    local wb = CreateFrame("EditBox", "TrashedReportWhisperBox", f)
+    wb:SetWidth(220); wb:SetHeight(22)
+    wb:SetAutoFocus(false)
+    if wb.SetMaxLetters then wb:SetMaxLetters(48) end
+    if wb.SetTextInsets then wb:SetTextInsets(6, 6, 0, 0) end
+    wb.box = ns.MakeBox(wb, 0, "OVERLAY")
+    wb:SetScript("OnEscapePressed", function() f:Hide() end)
+    wb:SetScript("OnEnterPressed", function()
+        if f.sendBtn and f.sendBtn.Click then f.sendBtn:Click() end
+    end)
+    f.whisperBox = wb
+
+    f.linesLbl = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    f.linesLbl:SetText("Lines:")
+    ns.SetShadow(f.linesLbl)
+
+    f.minusBtn = MakeBtn("-", 24, 22, function()
+        local cfg = S.cfg
+        local v = math.max(1, ((cfg and cfg.meterReportLines) or 5) - 1)
+        if cfg then cfg.meterReportLines = v end
+        W.RefreshReportModal()
+    end)
+    f.linesVal = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    f.linesVal:SetJustifyH("CENTER")
+    f.linesVal:SetWidth(32)
+    ns.SetShadow(f.linesVal)
+    f.plusBtn = MakeBtn("+", 24, 22, function()
+        local cfg = S.cfg
+        local v = math.min(25, ((cfg and cfg.meterReportLines) or 5) + 1)
+        if cfg then cfg.meterReportLines = v end
+        W.RefreshReportModal()
+    end)
+
+    f.sendBtn = MakeBtn("Send", 96, 24, function()
+        local target = f.selected == "WHISPER" and f.whisperBox:GetText() or nil
+        local limit = (S.cfg and S.cfg.meterReportLines) or 5
+        local win = f.win or S.win1
+        f:Hide()
+        W.ReportTo(win, f.selected, target, limit)
+        if S.cfg and ns.SaveActiveProfile then ns.SaveActiveProfile() end
+    end)
+    f.cancelBtn = MakeBtn("Cancel", 80, 24, function() f:Hide() end)
+
+    f.MakeBtn = MakeBtn
+    tinsert(UISpecialFrames, "TrashedReportModal")
+    f:Hide()
+    S.reportModal = f
+    return f
+end
+
+function W.RefreshReportModal()
+    local f = S.reportModal
+    if not f then return end
+    local pal = U.MeterPalette(S.cfg)
+    local snap = ns.db and ns.db.pixelSnap
+    local cfg = S.cfg
+    if (not cfg or cfg.meterGlassStyle ~= false) and ns.ApplyGlassChrome then
+        ns.ApplyGlassChrome(f, f.box, pal, 0.94, snap, 1)
+    else
+        if ns.HideGlassChrome then ns.HideGlassChrome(f) end
+        f.box:Set(pal.base, 0.97, pal.accent, 1, 1, snap)
+    end
+    f.title:SetFont(S.boldFace or ns.UIFont(true), 12, "")
+    f.title:SetTextColor(unpack(pal.ink))
+    f.close.box:Set(pal.button, 0.9, pal.outline, 1, 0.5, snap)
+    f.close.label:SetFont(S.boldFace or ns.UIFont(true), 12, "")
+    f.close.label:SetTextColor(unpack(pal.ink))
+
+    local items = f.channelItems or C.reportChannels
+    local cols, pw, ph, gap = 3, 96, 22, 6
+    local startX, startY = 12, 34
+    local stillValid = false
+    for i, item in ipairs(items) do
+        local b = f.pills[i]
+        if not b then
+            b = f.MakeBtn(item.label, pw, ph, function(self)
+                f.selected = self.value
+                W.RefreshReportModal()
+            end)
+            f.pills[i] = b
+        end
+        b.value = item.value
+        if item.value == f.selected then stillValid = true end
+        b.label:SetText(item.label)
+        local col = (i - 1) % cols
+        local row = math.floor((i - 1) / cols)
+        U.Place(b, startX + col * (pw + gap), startY + row * (ph + gap), pw, ph, f)
+        local active = f.selected == item.value
+        b.box:Set(active and pal.buttonSelected or pal.button, active and 0.95 or 0.85, active and pal.accent or pal.outline, 1, active and 0.95 or 0.35, snap)
+        b.label:SetFont(S.face or ns.UIFont(false), 11, "")
+        b.label:SetTextColor(unpack(active and pal.accent or pal.ink))
+        b:Show()
+    end
+    for i = #items + 1, #f.pills do f.pills[i]:Hide() end
+    if not stillValid and items[1] then f.selected = items[1].value end
+
+    local rows = math.ceil(#items / cols)
+    local y = startY + rows * (ph + gap) + 6
+
+    local showWhisper = f.selected == "WHISPER"
+    U.Show(f.whisperLbl, showWhisper)
+    U.Show(f.whisperBox, showWhisper)
+    if showWhisper then
+        f.whisperLbl:SetFont(S.face or ns.UIFont(false), 11, "")
+        f.whisperLbl:SetTextColor(unpack(pal.muted))
+        U.Place(f.whisperLbl, 12, y, 60, 22, f)
+        f.whisperBox.box:Set(pal.field, 0.95, pal.outline, 1, 0.65, snap)
+        f.whisperBox:SetFont(S.face or ns.UIFont(false), 11, "")
+        f.whisperBox:SetTextColor(unpack(pal.ink))
+        U.Place(f.whisperBox, 76, y, 236, 22, f)
+        y = y + 28
+    end
+
+    f.linesLbl:SetFont(S.face or ns.UIFont(false), 11, "")
+    f.linesLbl:SetTextColor(unpack(pal.muted))
+    U.Place(f.linesLbl, 12, y, 48, 22, f)
+    U.Place(f.minusBtn, 76, y, 24, 22, f)
+    f.minusBtn.box:Set(pal.button, 0.9, pal.outline, 1, 0.5, snap)
+    f.minusBtn.label:SetFont(S.boldFace or ns.UIFont(true), 12, "")
+    f.minusBtn.label:SetTextColor(unpack(pal.ink))
+    U.Place(f.linesVal, 102, y, 32, 22, f)
+    f.linesVal:SetFont(S.boldFace or ns.UIFont(true), 12, "")
+    f.linesVal:SetTextColor(unpack(pal.accent))
+    f.linesVal:SetText(tostring((cfg and cfg.meterReportLines) or 5))
+    U.Place(f.plusBtn, 136, y, 24, 22, f)
+    f.plusBtn.box:Set(pal.button, 0.9, pal.outline, 1, 0.5, snap)
+    f.plusBtn.label:SetFont(S.boldFace or ns.UIFont(true), 12, "")
+    f.plusBtn.label:SetTextColor(unpack(pal.ink))
+    y = y + 32
+
+    f.sendBtn.label:SetText(f.selected == "DISCORD" and "Copy" or "Send")
+    f.sendBtn.label:SetFont(S.boldFace or ns.UIFont(true), 11, "")
+    f.sendBtn.label:SetTextColor(unpack(pal.accent))
+    f.sendBtn.box:Set(pal.buttonSelected, 0.95, pal.accent, 1, 0.85, snap)
+    U.Place(f.sendBtn, 12, y, 104, 24, f)
+    f.cancelBtn.label:SetFont(S.face or ns.UIFont(false), 11, "")
+    f.cancelBtn.label:SetTextColor(unpack(pal.ink))
+    f.cancelBtn.box:Set(pal.button, 0.9, pal.outline, 1, 0.5, snap)
+    U.Place(f.cancelBtn, 232, y, 80, 24, f)
+    f:SetHeight(y + 34)
+end
+
+function W.OpenReportModal(w)
+    local f = W.EnsureReportModal()
+    f.win = w or S.win1
+    local items = {}
+    for i = 1, #C.reportChannels do items[i] = C.reportChannels[i] end
+    local custom = U.GetJoinedChannels()
+    for i = 1, math.min(9, #custom) do items[#items + 1] = custom[i] end
+    f.channelItems = items
+    local targetName = ""
+    if UnitExists and UnitExists("target") and UnitIsPlayer and UnitIsPlayer("target")
+        and (not UnitIsEnemy or not UnitIsEnemy("player", "target")) then
+        targetName = UnitName("target") or ""
+    elseif S.cfg and type(S.cfg.meterReportWhisper) == "string" then
+        targetName = S.cfg.meterReportWhisper
+    end
+    f.whisperBox:SetText(targetName)
+    W.RefreshReportModal()
+    f:Show()
+    if f.Raise then f:Raise() end
+end
+
+function W.OpenQuickSwitcher(w)
+    local f = S.quickSwitcher
+    if not f then
+        f = CreateFrame("Frame", "TrashedQuickSwitcher", UIParent)
+        f:SetFrameStrata("FULLSCREEN_DIALOG")
+        f:SetClampedToScreen(true)
+        f:EnableMouse(true)
+        f.box = ns.MakeBox(f, 0, "OVERLAY")
+        f.items = {}
+        f:SetScript("OnUpdate", function(self)
+            if IsMouseButtonDown and (IsMouseButtonDown("LeftButton") or IsMouseButtonDown("RightButton")) then
+                local focus = GetMouseFocus and GetMouseFocus()
+                if focus ~= self and (not focus or focus:GetParent() ~= self) then self:Hide() end
+            end
+        end)
+        tinsert(UISpecialFrames, "TrashedQuickSwitcher")
+        S.quickSwitcher = f
+    end
+    if f:IsShown() and f.win == w then f:Hide(); return end
+    f.win = w
+    local pal = U.MeterPalette(S.cfg)
+    local snap = ns.db and ns.db.pixelSnap
+    if (not S.cfg or S.cfg.meterGlassStyle ~= false) and ns.ApplyGlassChrome then
+        ns.ApplyGlassChrome(f, f.box, pal, 0.94, snap, 1)
+    else
+        if ns.HideGlassChrome then ns.HideGlassChrome(f) end
+        f.box:Set(pal.chrome, 0.97, pal.accent, 1, 0.85, snap)
+    end
+    local entries = {}
+    for _, item in ipairs(HUD.MenuItems(S.cfg)) do
+        entries[#entries + 1] = { label = item.label, metric = item.value, active = (w.page == "Live" and w.metricIndex == item.value) }
+    end
+    for _, scope in ipairs(C.quickScopes) do
+        entries[#entries + 1] = { label = scope, scope = scope, active = (w.page == scope) }
+    end
+    local cols, bw, bh, gap = 2, 114, 21, 3
+    for i, e in ipairs(entries) do
+        local b = f.items[i]
+        if not b then
+            b = CreateFrame("Button", nil, f)
+            b.box = ns.MakeBox(b, 0, "OVERLAY")
+            b.label = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            b.label:SetPoint("LEFT", b, "LEFT", 7, 0)
+            b.label:SetPoint("RIGHT", b, "RIGHT", -5, 0)
+            b.label:SetJustifyH("LEFT")
+            ns.SetShadow(b.label)
+            b:SetHighlightTexture(ns.WHITE)
+            b:GetHighlightTexture():SetVertexColor(1, 1, 1, .12)
+            b:SetScript("OnClick", function(self)
+                local targetWin = f.win or S.win1
+                local entry = self.entry
+                f:Hide()
+                if not targetWin or not entry then return end
+                if entry.metric then
+                    targetWin.metricIndex = entry.metric
+                    targetWin.avoidSpell = nil
+                    W.Select(targetWin, "Live", targetWin.runOffset and targetWin.pinned)
+                elseif entry.scope then
+                    W.Navigate(targetWin, entry.scope)
+                end
+            end)
+            f.items[i] = b
+        end
+        b.entry = e
+        local col = (i - 1) % cols
+        local row = math.floor((i - 1) / cols)
+        U.Place(b, 6 + col * (bw + gap), 6 + row * (bh + gap), bw, bh, f)
+        b.label:SetFont(S.face or ns.UIFont(false), 11, "")
+        b.label:SetText(e.label)
+        b.label:SetTextColor(unpack(e.active and pal.accent or (e.scope and pal.muted or pal.ink)))
+        b.box:Set(e.active and pal.buttonSelected or pal.field, e.active and 0.9 or 0.55, e.active and pal.accent or pal.outline, 1, e.active and 0.8 or 0.15, snap)
+        b:Show()
+    end
+    for i = #entries + 1, #f.items do f.items[i]:Hide() end
+    local rows = math.ceil(#entries / cols)
+    f:SetWidth(12 + cols * bw + (cols - 1) * gap)
+    f:SetHeight(12 + rows * bh + (rows - 1) * gap)
+    f:ClearAllPoints()
+    if GetCursorPosition and UIParent and UIParent.GetEffectiveScale then
+        local cx, cy = GetCursorPosition()
+        local sc = UIParent:GetEffectiveScale()
+        f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", cx / sc, cy / sc)
+    else
+        f:SetPoint("CENTER", w.frame, "CENTER", 0, 0)
+    end
+    f:Show()
+    if f.Raise then f:Raise() end
+end
+
+function W.ApplyAutoHide()
+    local cfg = S.cfg
+    if not cfg then return end
+    local mode = cfg.meterAutoHide or 1
+    local shouldHide = false
+    if not S.preview and mode > 1 then
+        local inCombat = (S.win1 and S.win1.inCombat) or (InCombatLockdown and InCombatLockdown()) or (Meter.Recording and Meter.Recording()) or false
+        local inGroup = ((GetNumRaidMembers and GetNumRaidMembers() or 0) > 0) or ((GetNumPartyMembers and GetNumPartyMembers() or 0) > 0)
+        local inInst = (IsInInstance and select(1, IsInInstance())) and true or false
+        shouldHide = (mode == 2 and not inCombat)
+            or (mode == 3 and not inGroup)
+            or (mode == 4 and not inInst)
+            or (mode == 5 and inCombat)
+    end
+    local hideAlpha = (cfg.meterAutoHideAlpha or 0) / 100
+    for _, w in ipairs({ S.win1, S.win2 }) do
+        local f = w and w.frame
+        if f and f.SetAlpha then
+            local hovered = (S.hover and S.hover.win == w)
+                or (f.IsMouseOver and f:IsMouseOver())
+                or (f.drag and f.drag.IsMouseOver and f.drag:IsMouseOver())
+                or false
+            f:SetAlpha((shouldHide and not hovered) and hideAlpha or 1)
         end
     end
-    if not SendChatMessage then return end
-    local lines = Meter.BuildReportLines(w, 5, false)
-    for i = 1, #lines do
-        SendChatMessage(U.SafeChatLine(lines[i]), channel, nil, target)
+end
+
+function W.SyncWindow2Segment(noRender)
+    local w1, w2, cfg = S.win1, S.win2, S.cfg
+    if not w1 or not w2 or not cfg or cfg.meterSyncSegments == false then return end
+    local targetSeg
+    if w2.page == "Live" then targetSeg = w1.segment else targetSeg = w2.segment end
+    local pinnedChanged = w2.pinned ~= w1.pinned
+    if pinnedChanged or w2.segment ~= targetSeg then
+        w2.pinned = w1.pinned
+        if w2.page == "Live" then w2.segment = w1.segment end
+        if pinnedChanged and w2.page == "Recap" then
+            w2.page = "Deaths"
+            w2.baseline = nil
+        end
+        w2.enemy, w2.actor, w2.avoidSpell, w2.offset = nil, nil, nil, 0
+        if not noRender and U.Visible(w2) then W.Render(w2) end
     end
 end
 
@@ -1547,9 +2491,10 @@ function W.Select(w, tab, rec, part, key, other, scroll)
     w.page, w.pinned, w.segment, w.actor = tab, rec, part, key
     if tab == "Live" then w.enemy, w.baseline = other, nil else w.enemy, w.baseline = nil, other end
     if tab ~= "Boss diff" and tab ~= "AbilityDiff" then w.focusBoss = nil end
-    w.auto = false
+    w.auto, w.avoidSpell = false, nil
     w.filter, w.offset = nil, scroll or 0
     W.Render(w)
+    if w.id == 1 then W.SyncWindow2Segment() end
 end
 
 function W.Back(w)
@@ -1561,6 +2506,9 @@ function W.Back(w)
         local target = w.fromRecords and "Records" or "Boss diff"
         w.fromRecords = nil
         W.Select(w, target, w.pinned, nil, nil, nil, w.listOffset)
+    elseif w.avoidSpell then
+        w.avoidSpell, w.offset = nil, w.rankOffset or 0
+        W.Render(w)
     elseif w.actor then
         if w.auto then w.suppressed = w.part end
         W.Select(w, "Live", (w.segment or w.runOffset) and w.pinned, w.segment, nil, w.enemy, w.rankOffset)
@@ -1613,10 +2561,16 @@ end
 
 function W.ClickRow(b, button)
     local w = b.win
-    if button == "RightButton" then W.Back(w); return end
+    if button == "RightButton" then
+        if IsShiftKeyDown and IsShiftKeyDown() then W.OpenQuickSwitcher(w) else W.Back(w) end
+        return
+    end
     local d = b.data
     if not d then return end
-    if d.best then
+    if d.avoidSpell then
+        w.rankOffset, w.avoidSpell, w.offset = w.offset, d.avoidSpell, 0
+        W.Render(w)
+    elseif d.best then
         if d.recordPair then
             w.listOffset = w.offset
             w.fromRecords = true
@@ -1684,18 +2638,20 @@ end
 
 function W.Position(w)
     local f, cfg = w.frame, S.cfg
+    local s = (f.GetScale and f:GetScale()) or 1
+    if s <= 0 then s = 1 end
     if w.id == 1 then
         if S.preview then
             f:ClearAllPoints()
             f:SetPoint("TOPLEFT", TrashedOptions, "TOPRIGHT", 8, 0)
         elseif not ns.ApplyAnchor or not ns.ApplyAnchor("trash_meter", f) then
             f:ClearAllPoints()
-            f:SetPoint("CENTER", UIParent, "CENTER", cfg.meterX, cfg.meterY)
+            f:SetPoint("CENTER", UIParent, "CENTER", (cfg.meterX or 0) / s, (cfg.meterY or 0) / s)
         end
     else
         if not ns.ApplyAnchor or not ns.ApplyAnchor("trash_meter2", f) then
             f:ClearAllPoints()
-            f:SetPoint("CENTER", UIParent, "CENTER", cfg.meter2X or 398, cfg.meter2Y or -380)
+            f:SetPoint("CENTER", UIParent, "CENTER", (cfg.meter2X or 398) / s, (cfg.meter2Y or -380) / s)
         end
     end
 end
@@ -1738,8 +2694,11 @@ function U.SnapToSibling(w, x, y, fw, fh)
     local of = other.frame
     local ox, oy = of:GetCenter()
     if not ox or not oy then return x, y end
-    local ow, oh = of:GetWidth(), of:GetHeight()
-    local SNAP, GAP = 14, 2
+    local os = (of.GetScale and of:GetScale()) or 1
+    if os <= 0 then os = 1 end
+    ox, oy = ox * os, oy * os
+    local ow, oh = of:GetWidth() * os, of:GetHeight() * os
+    local SNAP, GAP = 14, 2 * os
     local L, R, T, B = x - fw / 2, x + fw / 2, y + fh / 2, y - fh / 2
     local oL, oR, oT, oB = ox - ow / 2, ox + ow / 2, oy + oh / 2, oy - oh / 2
     local side
@@ -1800,10 +2759,13 @@ end
 
 function U.AnchorDocked(target, anchor, side)
     target:ClearAllPoints()
-    if side == "right" then target:SetPoint("TOPLEFT", anchor, "TOPRIGHT", 2, 0)
-    elseif side == "left" then target:SetPoint("TOPRIGHT", anchor, "TOPLEFT", -2, 0)
-    elseif side == "bottom" then target:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -2)
-    else target:SetPoint("BOTTOMLEFT", anchor, "TOPLEFT", 0, 2) end
+    local ts = (target.GetScale and target:GetScale()) or 1
+    if ts <= 0 then ts = 1 end
+    local gap = 2 / ts * ((anchor.GetScale and anchor:GetScale()) or ts)
+    if side == "right" then target:SetPoint("TOPLEFT", anchor, "TOPRIGHT", gap, 0)
+    elseif side == "left" then target:SetPoint("TOPRIGHT", anchor, "TOPLEFT", -gap, 0)
+    elseif side == "bottom" then target:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -gap)
+    else target:SetPoint("BOTTOMLEFT", anchor, "TOPLEFT", 0, gap) end
 end
 
 function U.WinWidth(w, cfg)
@@ -1848,18 +2810,56 @@ function W.CreateWindow(id)
     if id == 1 then
         f:RegisterEvent("PLAYER_REGEN_DISABLED")
         f:RegisterEvent("PLAYER_REGEN_ENABLED")
-        f:SetScript("OnEvent", function(self, event)
-            local inC = event == "PLAYER_REGEN_DISABLED"
-            w.inCombat = inC
-            if S.win2 then S.win2.inCombat = inC end
-            if S.cfg and S.cfg.meterCompact then W.RenderAll() end
+        f:RegisterEvent("PARTY_MEMBERS_CHANGED")
+        f:RegisterEvent("RAID_ROSTER_UPDATE")
+        f:RegisterEvent("PLAYER_ENTERING_WORLD")
+        f:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+        f:RegisterEvent("MODIFIER_STATE_CHANGED")
+        f:RegisterEvent("PLAYER_TARGET_CHANGED")
+        f:RegisterEvent("UNIT_THREAT_LIST_UPDATE")
+        f:RegisterEvent("PLAYER_LOGOUT")
+        f:SetScript("OnEvent", function(_, event)
+            if event == "MODIFIER_STATE_CHANGED" then
+                if S.hover and GameTooltip and GameTooltip:IsOwned(S.hover) then
+                    U.Tooltip(S.hover)
+                end
+                return
+            end
+            if event == "PLAYER_LOGOUT" then
+                W.CancelReportQueue()
+                return
+            end
+            if event == "PLAYER_TARGET_CHANGED" or event == "UNIT_THREAT_LIST_UPDATE" then
+                for _, win in ipairs({ S.win1, S.win2 }) do
+                    if win and win.view and win.view.report == "threat" and U.Visible(win) then
+                        W.Render(win)
+                    end
+                end
+                return
+            end
+            if event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
+                local inC = event == "PLAYER_REGEN_DISABLED"
+                w.inCombat = inC
+                if S.win2 then S.win2.inCombat = inC end
+                if S.cfg and S.cfg.meterCompact then W.RenderAll() end
+            end
+            W.ApplyAutoHide()
         end)
     end
+    f:SetScript("OnEnter", function() if S.cfg and (S.cfg.meterAutoHide or 1) > 1 then W.ApplyAutoHide() end end)
+    f:SetScript("OnLeave", function() if S.cfg and (S.cfg.meterAutoHide or 1) > 1 then W.ApplyAutoHide() end end)
     f:SetScript("OnMouseWheel", function(_, delta) w.offset = w.offset - delta; W.Render(w) end)
-    f:SetScript("OnMouseUp", function(_, button) if button == "RightButton" then W.Back(w) end end)
+    f:SetScript("OnMouseUp", function(_, button)
+        if button == "RightButton" then
+            if IsShiftKeyDown and IsShiftKeyDown() then W.OpenQuickSwitcher(w) else W.Back(w) end
+        end
+    end)
     f:SetScript("OnHide", function(self)
         ns.ClosePicker(self)
-        if id == 1 and S.timeline then S.timeline:Hide() end
+        if id == 1 then
+            if S.timeline then S.timeline:Hide() end
+            W.CancelReportQueue()
+        end
         if S.hover and S.hover.win == w then U.Leave(S.hover) end
         w.sizing, w.sizingW, w.sizingRows, w.syncSizing = nil, nil, nil, nil
         self:SetScript("OnSizeChanged", nil)
@@ -1870,6 +2870,8 @@ function W.CreateWindow(id)
         if id == 1 then self:SetScript("OnUpdate", nil) end
     end)
     f.drag = CreateFrame("Frame", nil, f)
+    f.drag:SetScript("OnEnter", function() if S.cfg and (S.cfg.meterAutoHide or 1) > 1 then W.ApplyAutoHide() end end)
+    f.drag:SetScript("OnLeave", function() if S.cfg and (S.cfg.meterAutoHide or 1) > 1 then W.ApplyAutoHide() end end)
     f.grip = W.Button(w, "//", "Drag to resize. The height snaps to whole rows.")
     f.grip:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT")
     f.grip.pip = f.grip:CreateTexture(nil, "OVERLAY")
@@ -1905,17 +2907,22 @@ function W.CreateWindow(id)
         end
         local x, y = f:GetCenter()
         if not x or not y then U.ShowSnapGuide(); return end
+        local s = (f.GetScale and f:GetScale()) or 1
+        if s <= 0 then s = 1 end
+        local xUI, yUI = x * s, y * s
         if id == 1 and S.win2 and S.win2.frame and S.win2.frame:IsShown() then
             local dSide, dx, dy = U.ParseDock(S.cfg)
             if dSide then
                 local cx, cy = UIParent:GetCenter()
+                local s2 = (S.win2.frame.GetScale and S.win2.frame:GetScale()) or 1
+                if s2 <= 0 then s2 = 1 end
                 S.win2.frame:ClearAllPoints()
-                S.win2.frame:SetPoint("CENTER", UIParent, "CENTER", x - cx + dx, y - cy + dy)
+                S.win2.frame:SetPoint("CENTER", UIParent, "CENTER", (xUI - cx + dx) / s2, (yUI - cy + dy) / s2)
                 U.ShowSnapGuide()
                 return
             end
         end
-        local _, _, side, target = U.SnapToSibling(w, x, y, f:GetWidth(), f:GetHeight())
+        local _, _, side, target = U.SnapToSibling(w, xUI, yUI, f:GetWidth() * s, f:GetHeight() * s)
         U.ShowSnapGuide(target, side)
     end
     local function Start(self)
@@ -1947,6 +2954,9 @@ function W.CreateWindow(id)
         local cfg = S.cfg
         local x, y = f:GetCenter()
         local cx, cy = UIParent:GetCenter()
+        local s = (f.GetScale and f:GetScale()) or 1
+        if s <= 0 then s = 1 end
+        local xUI, yUI = x * s, y * s
         local wKey = id == 1 and "meterWidth" or "meter2W"
         local rKey = id == 1 and "meterRows" or "meter2Rows"
         local xKey = id == 1 and "meterX" or "meter2X"
@@ -1957,26 +2967,27 @@ function W.CreateWindow(id)
             local fw, fh = f:GetWidth(), f:GetHeight()
             cfg[wKey] = ns.Normalize(HUD.meterWidth, fw)
             cfg[rKey] = ns.Normalize(HUD.meterRows, (fh - w.trim) / w.step)
-            x = x + (cfg[wKey] - fw) / 2
-            y = y + (fh - w.trim - cfg[rKey] * w.step) / 2
-            cfg[xKey], cfg[yKey] = math.floor(x - cx + .5), math.floor(y - cy + .5)
+            xUI = xUI + (cfg[wKey] - fw) * s / 2
+            yUI = yUI + (fh - w.trim - cfg[rKey] * w.step) * s / 2
+            cfg[xKey], cfg[yKey] = math.floor(xUI - cx + .5), math.floor(yUI - cy + .5)
             local syncBoth = dSide and cfg.meterSyncDockSize ~= false and sib and sib.frame and sib.frame:IsShown()
             if syncBoth then
                 local newW, newRows = cfg[wKey], cfg[rKey]
                 local newH = w.trim + newRows * w.step
+                local newWUI, newHUI, gapUI = newW * s, newH * s, 2 * s
                 cfg.meterWidth, cfg.meter2W = newW, newW
                 cfg.meterRows, cfg.meter2Rows = newRows, newRows
                 cfg.meter2Custom = true
                 if id == 1 then
-                    if dSide == "right" then cfg.meter2X, cfg.meter2Y = cfg.meterX + newW + 2, cfg.meterY
-                    elseif dSide == "left" then cfg.meter2X, cfg.meter2Y = cfg.meterX - newW - 2, cfg.meterY
-                    elseif dSide == "bottom" then cfg.meter2X, cfg.meter2Y = cfg.meterX, math.floor(cfg.meterY - newH - 2 + .5)
-                    else cfg.meter2X, cfg.meter2Y = cfg.meterX, math.floor(cfg.meterY + newH + 2 + .5) end
+                    if dSide == "right" then cfg.meter2X, cfg.meter2Y = math.floor(cfg.meterX + newWUI + gapUI + .5), cfg.meterY
+                    elseif dSide == "left" then cfg.meter2X, cfg.meter2Y = math.floor(cfg.meterX - newWUI - gapUI + .5), cfg.meterY
+                    elseif dSide == "bottom" then cfg.meter2X, cfg.meter2Y = cfg.meterX, math.floor(cfg.meterY - newHUI - gapUI + .5)
+                    else cfg.meter2X, cfg.meter2Y = cfg.meterX, math.floor(cfg.meterY + newHUI + gapUI + .5) end
                 else
-                    if dSide == "right" then cfg.meterX, cfg.meterY = cfg.meter2X - newW - 2, cfg.meter2Y
-                    elseif dSide == "left" then cfg.meterX, cfg.meterY = cfg.meter2X + newW + 2, cfg.meter2Y
-                    elseif dSide == "bottom" then cfg.meterX, cfg.meterY = cfg.meter2X, math.floor(cfg.meter2Y + newH + 2 + .5)
-                    else cfg.meterX, cfg.meterY = cfg.meter2X, math.floor(cfg.meter2Y - newH - 2 + .5) end
+                    if dSide == "right" then cfg.meterX, cfg.meterY = math.floor(cfg.meter2X - newWUI - gapUI + .5), cfg.meter2Y
+                    elseif dSide == "left" then cfg.meterX, cfg.meterY = math.floor(cfg.meter2X + newWUI + gapUI + .5), cfg.meter2Y
+                    elseif dSide == "bottom" then cfg.meterX, cfg.meterY = cfg.meter2X, math.floor(cfg.meter2Y + newHUI + gapUI + .5)
+                    else cfg.meterX, cfg.meterY = cfg.meter2X, math.floor(cfg.meter2Y - newHUI - gapUI + .5) end
                 end
                 U.SaveDock(cfg, dSide)
             elseif id == 2 then
@@ -1987,24 +2998,24 @@ function W.CreateWindow(id)
                 local oldW, oldH = w.preSizeW or fw, w.preSizeH or fh
                 local oldX, oldY = w.preSizeX or cfg.meterX, w.preSizeY or cfg.meterY
                 if dSide == "right" then
-                    cfg.meter2X = math.floor((cfg.meter2X or 0) + (cfg.meterX + cfg.meterWidth / 2) - (oldX + oldW / 2) + .5)
+                    cfg.meter2X = math.floor((cfg.meter2X or 0) + (cfg.meterX + cfg.meterWidth * s / 2) - (oldX + oldW * s / 2) + .5)
                 elseif dSide == "left" then
-                    cfg.meter2X = math.floor((cfg.meter2X or 0) + (cfg.meterX - cfg.meterWidth / 2) - (oldX - oldW / 2) + .5)
+                    cfg.meter2X = math.floor((cfg.meter2X or 0) + (cfg.meterX - cfg.meterWidth * s / 2) - (oldX - oldW * s / 2) + .5)
                 elseif dSide == "bottom" then
-                    cfg.meter2Y = math.floor((cfg.meter2Y or 0) + (cfg.meterY - newH / 2) - (oldY - oldH / 2) + .5)
+                    cfg.meter2Y = math.floor((cfg.meter2Y or 0) + (cfg.meterY - newH * s / 2) - (oldY - oldH * s / 2) + .5)
                 elseif dSide == "top" then
-                    cfg.meter2Y = math.floor((cfg.meter2Y or 0) + (cfg.meterY + newH / 2) - (oldY + oldH / 2) + .5)
+                    cfg.meter2Y = math.floor((cfg.meter2Y or 0) + (cfg.meterY + newH * s / 2) - (oldY + oldH * s / 2) + .5)
                 end
                 U.SaveDock(cfg, dSide)
             end
         elseif id == 1 and dSide and S.win2 and S.win2.frame and S.win2.frame:IsShown() then
-            cfg.meterX, cfg.meterY = math.floor(x - cx + .5), math.floor(y - cy + .5)
+            cfg.meterX, cfg.meterY = math.floor(xUI - cx + .5), math.floor(yUI - cy + .5)
             cfg.meter2X, cfg.meter2Y = cfg.meterX + dx, cfg.meterY + dy
             W.Position(S.win2)
         else
             local side
-            x, y, side = U.SnapToSibling(w, x, y, f:GetWidth(), f:GetHeight())
-            cfg[xKey], cfg[yKey] = math.floor(x - cx + .5), math.floor(y - cy + .5)
+            xUI, yUI, side = U.SnapToSibling(w, xUI, yUI, f:GetWidth() * s, f:GetHeight() * s)
+            cfg[xKey], cfg[yKey] = math.floor(xUI - cx + .5), math.floor(yUI - cy + .5)
             if id == 2 then
                 cfg.meter2Custom = true
                 U.SaveDock(cfg, side)
@@ -2059,7 +3070,7 @@ function W.CreateWindow(id)
         f.repBtn = W.Button(w, "Rep", "Report to chat / Copy for Discord", function(b)
             U.Leave(b)
             S.reportWin = w
-            ns.OpenPicker(b, C.reportTargets, nil, function(ch) W.SendReport(S.reportWin or w, ch) end, U.MeterPalette(S.cfg))
+            W.OpenReportModal(w)
         end)
         U.AttachIcon(f.repBtn, "IconReport.tga", 14)
         f.win2Btn = W.Button(w, "+2", "Toggle second meter window", function()
@@ -2088,6 +3099,7 @@ function W.CreateWindow(id)
             U.Leave(b)
             ns.OpenPicker(b, secondItems, S.cfg.meterSecondView or 2, function(i)
                 U.Save("meterSecondView", i)
+                w.syncedSecondViewIdx = nil
                 W.SyncSecondView(w)
                 W.Render(w)
             end, U.MeterPalette(S.cfg))
@@ -2101,7 +3113,7 @@ function W.CreateWindow(id)
         f.repBtn = W.Button(w, "Rep", "Report to chat / Copy for Discord", function(b)
             U.Leave(b)
             S.reportWin = w
-            ns.OpenPicker(b, C.reportTargets, nil, function(ch) W.SendReport(S.reportWin or w, ch) end, U.MeterPalette(S.cfg))
+            W.OpenReportModal(w)
         end)
         U.AttachIcon(f.repBtn, "IconReport.tga", 14)
         f.lockBtn = W.Button(w, "Lock", "Lock or unlock this window independently", function()
@@ -2130,6 +3142,7 @@ function W.CreateWindow(id)
         if f.category.graph then return W.Navigate(w, "Timeline") end
         if w.page == "AbilityDiff" then w.diffStat = w.diffStat % #C.diffStats + 1
         elseif w.view.report == "damageType" then w.byOrigin = not w.byOrigin
+        elseif w.view.report == "targets" then w.targetFilter = (w.targetFilter or 1) % #C.targetFilters + 1
         else
             local i = 1
             while C.filters[i] ~= (w.filter or "All") do i = i + 1 end
@@ -2147,7 +3160,11 @@ function W.CreateWindow(id)
     f.headTip:SetScript("OnEnter", U.Tooltip)
     f.headTip:SetScript("OnLeave", U.Leave)
     f.headTip:SetScript("OnHide", U.Leave)
-    f.headTip:SetScript("OnMouseUp", function(_, button) if button == "RightButton" then W.Back(w) end end)
+    f.headTip:SetScript("OnMouseUp", function(_, button)
+        if button == "RightButton" then
+            if IsShiftKeyDown and IsShiftKeyDown() then W.OpenQuickSwitcher(w) else W.Back(w) end
+        end
+    end)
     f.headTip:SetScript("OnMouseWheel", function(_, delta) w.offset = w.offset - delta; W.Render(w) end)
     f.head, f.col1, f.col2 = U.Label(w, f), U.Label(w, f, "RIGHT"), U.Label(w, f, "RIGHT")
     f.footer, f.scroll = U.Label(w, f), U.Label(w, f, "RIGHT")
@@ -2174,18 +3191,20 @@ function W.CreateWindow(id)
     return w
 end
 
-function W.SyncSecondView(w)
+function W.SyncSecondView(w, noRender)
     if not w or w.id ~= 2 or not S.cfg then return end
     local idx = S.cfg.meterSecondView or 2
-    local spec = C.secondMap[idx] or C.secondMap[2]
-    local newMetric, newPage = spec[1], spec[2]
-    if w.metricIndex ~= newMetric or w.secondBasePage ~= newPage then
+    if w.syncedSecondViewIdx ~= idx or not w.secondBasePage then
+        local spec = C.secondMap[idx] or C.secondMap[2]
+        local newMetric, newPage = spec[1], spec[2]
+        w.syncedSecondViewIdx = idx
         w.secondBasePage = newPage
         w.metricIndex = newMetric
         w.view = C.views[newMetric]
         w.pinned, w.segment, w.actor, w.filter, w.enemy, w.baseline, w.offset = nil, nil, nil, nil, nil, nil, 0
         w.page = newPage
     end
+    W.SyncWindow2Segment(noRender)
 end
 
 function W.Layout(w)
@@ -2229,7 +3248,27 @@ function W.Layout(w)
     f:EnableMouse(mouse)
     f:EnableMouseWheel(mouse)
     f.drag:EnableMouse(mouse and not locked)
+    local strata = HUD.strataLevels and HUD.strataLevels[cfg.meterStrata or 2] or "MEDIUM"
+    if f.SetFrameStrata and f:GetFrameStrata() ~= strata then f:SetFrameStrata(strata) end
+    local scale = (cfg.meterScale or 100) / 100
+    local oldScale = (f.GetScale and f:GetScale()) or 1
+    if oldScale <= 0 then oldScale = 1 end
+    local scaleChanged = f.SetScale and math.abs(oldScale - scale) > 0.001
+    if scaleChanged then f:SetScale(scale) end
     if not w.sizing and not w.syncSizing then W.Position(w) end
+    if scaleChanged and w.id == 1 then
+        local dSide, dx, dy = U.ParseDock(cfg)
+        if dSide and dx and dy then
+            local ratio = scale / oldScale
+            cfg.meter2X = math.floor((cfg.meterX or 0) + dx * ratio + .5)
+            cfg.meter2Y = math.floor((cfg.meterY or 0) + dy * ratio + .5)
+            U.SaveDock(cfg, dSide)
+            if S.win2 and S.win2.frame and S.win2.frame:IsShown() then
+                if S.win2.frame.SetScale then S.win2.frame:SetScale(scale) end
+                W.Position(S.win2)
+            end
+        end
+    end
 
     local pal = U.MeterPalette(cfg)
     local font = not ns.cjk and C.fonts[cfg.meterFont]
@@ -2239,8 +3278,9 @@ function W.Layout(w)
     w.slim, w.iconMode = slim, iconMode
     local pixel = ns.Pixel(f, 1)
     local glassOn = cfg.meterGlassStyle ~= false
-    local styleSig = fmt("%s:%d:%d:%d:%d:%d:%s:%d:%d:%.4f:%s", S.palSig or "", cfg.meterOpacity, cfg.meterBorder and 1 or 0,
-        glassOn and 1 or 0, cfg.meterNumberFormat or 1, iconMode and 1 or 0, S.face or "", size, slim and 2 or (fw < 318 and 1 or 0), pixel, S.flags or "")
+    w.barTex = ns.ResolveBarTexture and ns.ResolveBarTexture(cfg.meterBarStyle, cfg.meterBarTextureLSM) or (cfg.meterBarStyle == 2 and ns.STOCK_BAR or ns.WHITE)
+    local styleSig = fmt("%s:%d:%d:%d:%d:%d:%s:%d:%d:%.4f:%s:%d:%s", S.palSig or "", cfg.meterOpacity, cfg.meterBorder and 1 or 0,
+        glassOn and 1 or 0, cfg.meterNumberFormat or 1, iconMode and 1 or 0, S.face or "", size, slim and 2 or (fw < 318 and 1 or 0), pixel, S.flags or "", cfg.meterBarStyle or 1, tostring(cfg.meterBarTextureLSM or ""))
     local styleChanged = w.styleSig ~= styleSig or not w.rowStyleCount or w.rowStyleCount < n
     if styleChanged then
         if glassOn and ns.ApplyGlassChrome then
@@ -2337,7 +3377,7 @@ function W.Layout(w)
         U.Place(b, 4, top + b.rowY, fw - 8, h, f)
         U.Show(b.stripe, cfg.meterBarStyle == 3 and i % 2 == 0)
         b.bar:SetAlpha(cfg.meterBarOpacity / 100)
-        if cfg.meterBarStyle == 2 then b.bar:SetTexture(ns.STOCK_BAR)
+        if w.barTex and w.barTex ~= ns.WHITE then b.bar:SetTexture(w.barTex)
         else b.bar:SetVertexColor(1, 1, 1, 1) end
         U.Place(b.icon, 3, 2, h - 4, h - 4, b)
         b.iconShown, b.pipIcon, b.goal = nil, nil, nil
@@ -2662,7 +3702,7 @@ function W.DrawRows(w, list, n, start, r, display, peak, smooth)
             if peak > 0 and value and value > 0 then
                 local same = smooth and prev and prev.name == d.name and prev.key == d.key and prev.id == d.id
                 W.SetBar(w, b, (fw - 8) * value / peak, same)
-                if cfg.meterBarStyle == 2 then b.bar:SetVertexColor(W.BarColor(w, d, r, display))
+                if w.barTex and w.barTex ~= ns.WHITE then b.bar:SetVertexColor(W.BarColor(w, d, r, display))
                 else b.bar:SetTexture(W.BarColor(w, d, r, display)) end
             else b.goal = nil; b.bar:Hide() end
             b:Show()
@@ -2721,7 +3761,7 @@ function W.RenderData(w, r, m, part, list, cfg, p)
     local display = w.enemy and C.views[1] or view
     local title, head, left, right = r and U.Title(r) or "Waiting for combat", display.head, display.column, display.rate
     local foot = ""
-    local empty = cfg.meterWorld and "Ready for your next pull" or "Dungeons, raids and Trials"
+    local empty = cfg.meterWorld and "Ready for your next pull" or (_G.ProjectEbonhold and "Dungeons, raids and Trials" or "Dungeons and raids")
     local total, peak, mode = 0, 0, 2
     w.headTip = nil
 
@@ -2828,10 +3868,15 @@ function W.RenderData(w, r, m, part, list, cfg, p)
                     end
                 end
             end
-            foot = w.page == "Bosses" and fmt("%d %s", #list, #list == 1 and "boss" or "bosses") or fmt("%d pulls · %d retained", m.count, #m.pulls)
+            foot = w.page == "Bosses" and fmt("%d %s", #list, #list == 1 and "boss" or "bosses")
+                or (m.count == #m.pulls and fmt("%d %s", m.count, m.count == 1 and "pull" or "pulls") or fmt("%d pulls (latest %d)", m.count, #m.pulls))
         end
         w.headTip = w.page == "Bosses" and "Boss targets only (excludes adds) · Click to inspect · Right-click to go back"
             or "Click a pull to inspect · Right-click to go back"
+    elseif w.page == "Live" and view.report == "threat" then
+        empty = UnitExists and UnitExists("target") and "No threat data for target" or "Target an enemy to see threat"
+        foot, peak = R.threat(w, list)
+        peak = peak or 0
     elseif r then
         local sec = U.Time(w, r, part)
         if w.segment then
@@ -2848,7 +3893,9 @@ function W.RenderData(w, r, m, part, list, cfg, p)
         if display.report then
             empty = "No " .. (HUD.meterViews[w.metricIndex] or "report"):lower() .. " data recorded"
             if part then
-                foot, peak = R[view.report](w, list, m, part, metric, sec)
+                local rHead
+                foot, peak, rHead = R[view.report](w, list, m, part, metric, sec)
+                if rHead then head = rHead end
                 peak = peak or 0
             else foot = "Log only" end
         elseif view.buffs then
@@ -2938,10 +3985,15 @@ function W.Render(w)
     end
     if w.id == 1 then S.dirty = false end
     if w.compact ~= (cfg.meterCompact and w.inCombat) then W.Layout(w) end
-    if w.id == 2 then W.SyncSecondView(w) end
-    local changed = w.view ~= C.views[w.metricIndex]
+    if w.id == 2 then W.SyncSecondView(w, true) end
+    local targetView = C.views[w.metricIndex]
+    if not targetView then
+        w.metricIndex = HUD.MenuItems(cfg)[1].value
+        targetView = C.views[w.metricIndex] or C.views[1]
+    end
+    local changed = w.view ~= targetView
     if changed then
-        w.view, w.actor, w.filter, w.enemy, w.offset = C.views[w.metricIndex], nil, nil, nil, 0
+        w.view, w.actor, w.filter, w.enemy, w.avoidSpell, w.offset = targetView, nil, nil, nil, nil, 0
         if w.page == "Diff" or (w.view.report and w.page == "Compare") or (w.metricIndex ~= 1 and w.page == "Bosses") then
             w.page, w.baseline, w.pinned = "Live", nil, w.runOffset and w.pinned
         end
@@ -3006,7 +4058,7 @@ function W.Render(w)
         U.Paint(f.metric.label, metricLabel, p.accent)
         f.metric.tip = (w.iconMode and ("Metric: " .. metricLabel .. "\n") or "") .. "Choose what the second meter window displays."
     end
-    local back = w.actor or w.enemy or w.segment or (w.page ~= "Live" and not (w.id == 2 and w.page == w.secondBasePage))
+    local back = w.actor or w.enemy or w.avoidSpell or w.segment or (w.page ~= "Live" and not (w.id == 2 and w.page == w.secondBasePage))
         or (w.pinned and (w.view.buffs or w.view.report or not m))
     local action = back or (m and not w.view.buffs and not w.view.report and w.page == "Live")
     local category
@@ -3015,7 +4067,9 @@ function W.Render(w)
         category, f.category.tip = C.diffStats[w.diffStat], "Cycle DPS, critical hit rate and average hit. Rows are sorted by DPS change."
     elseif w.page == "Live" and w.view.report == "damageType" then
         category, f.category.tip = w.byOrigin and "Origin" or "School", "Switch between damage school and ability origin."
-    elseif w.actor and not (U.UseRaidTaken(w, part)) then
+    elseif w.page == "Live" and w.view.report == "targets" then
+        category, f.category.tip = C.targetFilters[w.targetFilter or 1], "Cycle All, Skull and Marked targets."
+    elseif w.actor and not (U.UseRaidTaken(w, part)) and not w.view.report then
         category, f.category.tip = w.filter or "All", "Cycle All, Echo, Affix, Native and Other. Shares always use all abilities."
     elseif w.id == 1 and w.page == "Live" and m and m.timeline and not w.view.report and not w.view.buffs
         and (not w.segment or w.segment.timelineStart or w.segment.bossStart or not w.segment.parts) then
@@ -3129,7 +4183,8 @@ function W.Render(w)
     if w.id == 1 and S.timeline and S.timeline:IsShown() then
         S.timeline:Refresh(r, w.segment, S.palette, cfg.meterRaw, S.face, S.boldFace, S.flags)
     end
-    w.live = Meter.Recording() and (not w.pinned or not w.pinned.finalized or w.page == "Runs" or w.page == "Compare")
+    local isThreat = w.view and w.view.report == "threat" and UnitExists and UnitExists("target")
+    w.live = (Meter.Recording() and (not w.pinned or not w.pinned.finalized or w.page == "Runs" or w.page == "Compare")) or (isThreat and true or false)
     w.passive = U.IsClickThrough(w, cfg) and cfg.meterTop > 0 and #list > 0
     W.SyncTick()
 end
@@ -3141,12 +4196,13 @@ end
 
 function W.StartView(w)
     if not w then return end
-    w.pinned, w.segment, w.actor, w.filter, w.baseline, w.runOffset, w.focusBoss, w.enemy = nil, nil, nil, nil, nil, nil, nil, nil
+    w.pinned, w.segment, w.actor, w.filter, w.baseline, w.runOffset, w.focusBoss, w.enemy, w.avoidSpell = nil, nil, nil, nil, nil, nil, nil, nil, nil
     if w.id == 1 then
-        w.page, w.offset = S.startView == #C.views + 1 and "Deaths" or "Live", 0
+        w.page, w.offset = S.startView == (#HUD.menu + 1) and "Deaths" or "Live", 0
         w.metricIndex = C.views[S.startView] and S.startView or HUD.MenuItems(S.cfg)[1].value
     else
         w.secondBasePage = nil
+        w.syncedSecondViewIdx = nil
         W.SyncSecondView(w)
     end
     w.suppressed, w.auto = nil, nil
@@ -3185,18 +4241,21 @@ end
 function W.InitSecondWindow(cfg)
     if not cfg or cfg.meter2Custom then return end
     local w1 = cfg.meterWidth or 324
+    local s = (cfg.meterScale or 100) / 100
+    if s <= 0 then s = 1 end
+    local w1UI = w1 * s
+    local gapUI = 2 * s
     cfg.meter2W = w1
     cfg.meter2Rows = cfg.meterRows or 6
     if not cfg.meterSecondView then cfg.meterSecondView = 2 end
-    local gap = 2
     local x1, y1 = cfg.meterX or 398, cfg.meterY or -190
     local uiW = (UIParent and UIParent.GetWidth and UIParent:GetWidth()) or 1280
-    local rightX = x1 + w1 + gap
+    local rightX = math.floor(x1 + w1UI + gapUI + .5)
     local dockSide
-    if rightX + w1 / 2 <= uiW / 2 - 4 then
+    if rightX + w1UI / 2 <= uiW / 2 - 4 then
         cfg.meter2X, dockSide = rightX, "right"
     else
-        cfg.meter2X, dockSide = x1 - w1 - gap, "left"
+        cfg.meter2X, dockSide = math.floor(x1 - w1UI - gapUI + .5), "left"
     end
     cfg.meter2Y = y1
     U.SaveDock(cfg, dockSide)
@@ -3214,7 +4273,7 @@ function Meter.Apply(settings, enabled)
         S.savedSettings, S.startView = ns.db.ebonholdCfg, default
         W.StartView(S.win1)
         if S.win2 then W.StartView(S.win2) end
-    elseif not S.preview and not S.cfg[HUD.menu[S.win1.metricIndex].key] then
+    elseif not S.preview and (not HUD.menu[S.win1.metricIndex] or not S.cfg[HUD.menu[S.win1.metricIndex].key]) then
         S.win1.metricIndex = C.views[default] and default or HUD.MenuItems(S.cfg)[1].value
     end
     Meter.enabled = enabled and settings.meterEnabled
@@ -3233,7 +4292,8 @@ function Meter.Apply(settings, enabled)
         W.InitSecondWindow(S.cfg)
         if not S.win2 then
             S.win2 = W.CreateWindow(2)
-            W.SyncSecondView(S.win2)
+            W.SyncSecondView(S.win2, true)
+            W.SyncWindow2Segment(true)
         end
         W.Layout(S.win2)
         S.win2.frame:Show()
@@ -3241,6 +4301,7 @@ function Meter.Apply(settings, enabled)
     elseif S.win2 then
         S.win2.frame:Hide()
     end
+    W.ApplyAutoHide()
     W.SyncTick()
 end
 
@@ -3251,7 +4312,19 @@ function Meter.GetMovers()
     if not cfg.meterLocked and S.win1 and S.win1.frame and S.win1.frame:IsShown() then
         local s1 = setmetatable({}, {
             __index = function(_, k) if k == "x" then return cfg.meterX elseif k == "y" then return cfg.meterY end end,
-            __newindex = function(_, k, v) if k == "x" then cfg.meterX = v elseif k == "y" then cfg.meterY = v end end,
+            __newindex = function(_, k, v)
+                if k == "x" or k == "y" then
+                    local key = k == "x" and "meterX" or "meterY"
+                    local key2 = k == "x" and "meter2X" or "meter2Y"
+                    local old = cfg[key] or 0
+                    cfg[key] = v
+                    local dSide = U.ParseDock(cfg)
+                    if dSide then
+                        cfg[key2] = (cfg[key2] or 0) + (v - old)
+                        if S.win2 then W.Position(S.win2) end
+                    end
+                end
+            end,
         })
         movers[#movers + 1] = { id = "trash_meter", label = "Trashed!", frame = S.win1.frame, settings = s1, apply = function() W.Position(S.win1) end }
     end
@@ -3286,6 +4359,7 @@ SlashCmdList.TRASHED = function(msg)
         cfg.meterEnabled, cfg.meterVisible = true, true
         if cmd == "world" then cfg.meterWorld = not cfg.meterWorld end
         ns.RequestEbonhold(); U.SaveSettings()
+        w1 = S.win1
         if cmd == "world" then DEFAULT_CHAT_FRAME:AddMessage("Trashed: open world " .. (cfg.meterWorld and "on." or "off.")) end
     elseif cmd == "" then U.Toggle("meterVisible"); return end
     if not cfg.meterVisible then U.Toggle("meterVisible") end
@@ -3305,6 +4379,15 @@ SlashCmdList.TRASHED = function(msg)
             U.Save("meter2Locked", not S.cfg.meter2Locked)
             if S.win2 then W.Layout(S.win2); W.Render(S.win2) end
         end
+    elseif cmd == "reset" then
+        if Meter.ResetLive then Meter.ResetLive() end
+        W.RenderAll()
+    elseif cmd == "show" then
+        U.Save("meterVisible", true)
+        Meter.Apply(S.cfg, ns.db.ebonhold)
+    elseif cmd == "hide" then
+        U.Save("meterVisible", false)
+        Meter.Apply(S.cfg, ns.db.ebonhold)
     elseif cmd == "deaths" then W.Navigate(w1, "Deaths")
     elseif cmd == "records" then W.Navigate(w1, "Records")
     elseif cmd == "bossdiff" then W.Navigate(w1, "Boss diff")
@@ -3314,4 +4397,35 @@ SlashCmdList.TRASHED = function(msg)
     elseif cmd == "pulls" then W.Navigate(w1, "Pulls")
     elseif cmd == "runs" then W.Navigate(w1, "Runs")
     elseif cmd == "live" then W.Navigate(w1, "Live") end
+end
+
+_G["BINDING_HEADER_TRASHED"] = "Trashed! Combat Analysis"
+_G["BINDING_NAME_TRASHED_TOGGLE"] = "Toggle Trashed! Window"
+_G["BINDING_NAME_TRASHED_TOGGLE2"] = "Toggle Window 2"
+_G["BINDING_NAME_TRASHED_REPORT"] = "Open Report Window"
+_G["BINDING_NAME_TRASHED_RESET"] = "Reset Live Pull View"
+_G["Trashed_ToggleWindow"] = function()
+    if not ns.db or not S.cfg then return end
+    if not Meter.enabled then
+        S.cfg.meterEnabled, S.cfg.meterVisible = true, true
+        ns.RequestEbonhold(); U.SaveSettings()
+    else
+        U.Toggle("meterVisible")
+    end
+end
+_G["Trashed_ToggleWindow2"] = function()
+    if not ns.db or not S.cfg then return end
+    if not S.cfg.meterSecondWindow then
+        S.cfg.meter2Locked = false
+        S.cfg.meter2ClickThrough = false
+    end
+    U.Toggle("meterSecondWindow")
+end
+_G["Trashed_OpenReport"] = function()
+    if not S.win1 then return end
+    W.OpenReportModal(S.win1)
+end
+_G["Trashed_ResetLive"] = function()
+    if Meter.ResetLive then Meter.ResetLive() end
+    W.RenderAll()
 end

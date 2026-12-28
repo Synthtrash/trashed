@@ -1,5 +1,5 @@
 local addonName, ns = ...
-ns.standalone = addonName == "Trashed"
+ns.standalone = addonName ~= "TrashHub"
 local buildOk = select(4, GetBuildInfo()) == 30300
 local hostActive = ns.standalone and (_G.TrashHubTrashedLoaded or (_G.SlashCmdList and _G.SlashCmdList.TRASHED))
 -- The standalone TOC loads after TrashHub. Only one copy can own the combat stream.
@@ -30,10 +30,55 @@ local root = "Interface\\AddOns\\" .. addonName .. "\\"
 ns.TrashedMedia = root .. (ns.standalone and "Media\\" or "Trashed\\Media\\")
 ns.WHITE = "Interface\\Buttons\\WHITE8X8"
 ns.STOCK_BAR = "Interface\\TargetingFrame\\UI-StatusBar"
+ns.BAR_TEXTURES = {
+    ns.WHITE,
+    ns.STOCK_BAR,
+    "Interface\\PaperDollInfoFrame\\UI-Character-Skills-Bar",
+    "Interface\\RaidFrame\\Raid-Bar-Hp-Fill",
+    "Interface\\TargetingFrame\\UI-TargetingFrame-BarFill",
+    "Interface\\Buttons\\UI-Listbox-Highlight2",
+}
+
+local function GetLSM()
+    local ls = _G.LibStub
+    if not ls then return nil end
+    local ok, lsm = pcall(ls, "LibSharedMedia-3.0", true)
+    if ok and type(lsm) == "table" then return lsm end
+    return nil
+end
+
+function ns.ResolveBarTexture(styleIdx, lsmName)
+    if type(lsmName) == "string" and lsmName ~= "" then
+        local lsm = GetLSM()
+        if lsm and type(lsm.Fetch) == "function" then
+            local ok, tex = pcall(lsm.Fetch, lsm, "statusbar", lsmName, true)
+            if ok and type(tex) == "string" and tex ~= "" then
+                return tex, true
+            end
+        end
+    end
+    return (styleIdx and ns.BAR_TEXTURES[styleIdx]) or ns.WHITE, false
+end
+
+function ns.ListLSMTextures()
+    local lsm = GetLSM()
+    if not lsm or type(lsm.List) ~= "function" then return {} end
+    local ok, list = pcall(lsm.List, lsm, "statusbar")
+    if not ok or type(list) ~= "table" then return {} end
+    local out = {}
+    for i = 1, #list do
+        if type(list[i]) == "string" then
+            out[#out + 1] = list[i]
+        end
+    end
+    table.sort(out)
+    return out
+end
 local locale = GetLocale and GetLocale() or "enUS"
 ns.cjk = locale == "zhCN" or locale == "zhTW" or locale == "koKR"
-ns.FONT_REGULAR = ns.cjk and "Fonts\\ARIALN.TTF" or (ns.TrashedMedia .. "NotoSans-Regular.ttf")
-ns.FONT_BOLD = ns.cjk and "Fonts\\ARIALN.TTF" or (ns.TrashedMedia .. "NotoSans-Bold.ttf")
+local cjkFont = STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF"
+ns.FONT_REGULAR = ns.cjk and cjkFont or (ns.TrashedMedia .. "NotoSans-Regular.ttf")
+ns.FONT_BOLD = ns.cjk and cjkFont or (ns.TrashedMedia .. "NotoSans-Bold.ttf")
 
 function ns.Range(key, label, default, min, max, step)
     return {key = key, label = label, kind = "range", default = default, min = min, max = max, step = step or 1}
@@ -141,7 +186,8 @@ local physicalHeight = 768
 function ns.RefreshResolution()
     if GetScreenResolutions and GetCurrentResolution then
         local idx = GetCurrentResolution()
-        local res = idx and select(idx, GetScreenResolutions())
+        local list = { GetScreenResolutions() }
+        local res = idx and idx >= 1 and list[idx]
         if type(res) == "string" then
             local _, h = res:match("(%d+)x(%d+)")
             h = tonumber(h)
@@ -200,47 +246,104 @@ function ns.UIFontSize(delta)
     return Clamp(base + (delta or 0), 8, 22)
 end
 
-function ns.FormatShort(value)
-    if type(value) ~= "number" then return "" end
+local function IsFiniteNumber(v)
+    return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
+end
+
+local function RoundInt(v)
+    local r = v >= 0 and math.floor(v + 0.5) or math.ceil(v - 0.5)
+    if r == 0 then return 0 end
+    return r
+end
+
+local TIER_DEFS_SHORT = {
+    {1e3, "%.1fk", 10},
+    {1e6, "%.1fM", 10},
+    {1e9, "%.2fB", 100},
+    {1e12, "%.2fT", 100},
+    {1e15, "%.2fQ", 100},
+}
+local TIER_DEFS_MODE1 = {
+    {1e3, "%.1fk", 10},
+    {1e6, "%.2fM", 100},
+    {1e9, "%.2fB", 100},
+    {1e12, "%.2fT", 100},
+    {1e15, "%.2fQ", 100},
+}
+local TIER_DEFS_MODE2 = {
+    {1e3, "%.0fk", 1},
+    {1e6, "%.1fM", 10},
+    {1e9, "%.1fB", 10},
+    {1e12, "%.1fT", 10},
+    {1e15, "%.1fQ", 10},
+}
+
+local function FormatTiered(value, tiers)
     local abs = math.abs(value)
-    if abs >= 1e12 then
-        return ("%.2fT"):format(value / 1e12)
-    elseif abs >= 1e9 then
-        return ("%.2fB"):format(value / 1e9)
-    elseif abs >= 1000000 then
-        return ("%.1fM"):format(value / 1000000)
-    elseif abs >= 1000 then
-        return ("%.1fk"):format(value / 1000)
+    if abs < 1e3 then
+        local r = RoundInt(value)
+        if math.abs(r) < 1000 then
+            return ("%.0f"):format(r)
+        end
+        return tiers[1][2]:format(r / 1e3)
     end
-    return ("%.0f"):format(math.floor(value + (value >= 0 and 0.5 or -0.5)))
+    local idx = 1
+    for i = #tiers, 1, -1 do
+        if abs >= tiers[i][1] then
+            idx = i
+            break
+        end
+    end
+    while idx <= #tiers do
+        local tier = tiers[idx]
+        local div, fmt, scale = tier[1], tier[2], tier[3]
+        local scaled = value / div
+        if math.abs(RoundInt(scaled * scale)) < 1000 * scale or idx == #tiers then
+            return fmt:format(scaled)
+        end
+        idx = idx + 1
+    end
+end
+
+function ns.FormatShort(value)
+    if not IsFiniteNumber(value) then return "0" end
+    return FormatTiered(value, TIER_DEFS_SHORT)
 end
 
 function ns.FormatComma(value)
-    if type(value) ~= "number" then return "0" end
-    local sign = value < 0 and "-" or ""
-    local s = ("%.0f"):format(math.floor(math.abs(value) + 0.5))
+    if not IsFiniteNumber(value) then return "0" end
+    local r = RoundInt(value)
+    local sign = r < 0 and "-" or ""
+    local s = ("%.0f"):format(math.abs(r))
     return sign .. s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
 end
 
 -- Number format modes: 1 = Short (1.23M, default), 2 = Compact (1.2M),
 -- 3 = Full (1,234,567), 4 = Exact (1234567).
 function ns.FormatNumber(value, mode)
-    if type(value) ~= "number" then return "0" end
+    if not IsFiniteNumber(value) then return "0" end
     mode = mode or 1
     if mode == 3 then return ns.FormatComma(value) end
-    if mode == 4 then return ("%.0f"):format(math.floor(value + (value >= 0 and 0.5 or -0.5))) end
-    local abs = math.abs(value)
-    if mode == 2 then
-        if abs >= 1e12 then return ("%.1fT"):format(value / 1e12) end
-        if abs >= 1e9 then return ("%.1fB"):format(value / 1e9) end
-        if abs >= 1e6 then return ("%.1fM"):format(value / 1e6) end
-        if abs >= 1e3 then return ("%.0fk"):format(value / 1e3) end
-        return ("%.0f"):format(math.floor(value + (value >= 0 and 0.5 or -0.5)))
+    if mode == 4 then return ("%.0f"):format(RoundInt(value)) end
+    if mode == 2 then return FormatTiered(value, TIER_DEFS_MODE2) end
+    return FormatTiered(value, TIER_DEFS_MODE1)
+end
+
+-- Returns cur, max, isOverflow using Project Ebonhold's OverflowHealth API when present.
+function ns.GetRealHealth(unit)
+    local oh = _G.ProjectEbonhold and _G.ProjectEbonhold.OverflowHealth
+    if type(oh) == "table" and type(oh.GetRealHealth) == "function" then
+        local ok, rCur, rMax, rOv = pcall(oh.GetRealHealth, oh, unit)
+        if ok and type(rCur) == "number" and type(rMax) == "number"
+            and rCur == rCur and rMax == rMax and rCur < math.huge and rMax < math.huge
+            and rCur >= 0 and rMax > 0 then
+            local isOv = (type(rOv) == "boolean" and rOv) or (rCur > 2147483647 or rMax > 2147483647)
+            return rCur, rMax, isOv
+        end
     end
-    if abs >= 1e12 then return ("%.2fT"):format(value / 1e12) end
-    if abs >= 1e9 then return ("%.2fB"):format(value / 1e9) end
-    if abs >= 1e6 then return ("%.2fM"):format(value / 1e6) end
-    return ns.FormatShort(value)
+    local cur = UnitHealth and UnitHealth(unit) or 0
+    local max = UnitHealthMax and UnitHealthMax(unit) or 0
+    return cur, max, false
 end
 
 -- Four non-overlapping border strips + separate fill (Ellesmere / TrashCore pattern).

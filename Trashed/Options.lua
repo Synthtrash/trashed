@@ -8,7 +8,9 @@ local ROW, WIDTH = 28, 382
 local FRAME_W, FRAME_H, RAIL_W, HEADER_H, PREVIEW_W = 808, 476, 146, 40, 246
 local themeBoxes, themeTexts, themeDropdowns, themeDividers = {}, {}, {}, {}
 local preview
+local ioModal
 local RaiseFrame
+local ApplyModalChrome
 
 local PREVIEW_ROWS = {
     { name = "Magma Power", amtVal = 3073474304, dpsVal = 83140000, share = 1.00, origin = {0.74, 0.56, 1.00}, school = {1.00, 0.34, 0.06}, class = {0.00, 0.44, 0.87} },
@@ -18,7 +20,7 @@ local PREVIEW_ROWS = {
 }
 local SPARK_POINTS = { 0.28, 0.36, 0.44, 0.52, 0.78, 0.96, 0.88, 0.74, 0.58, 0.46, 0.38, 0.31 }
 local THEME_NAMES = { "Follow UI", "Graphite", "Atlas", "Mocha", "Hearth", "Orbit", "Neo Grid", "Custom" }
-local BAR_STYLE_NAMES = { "Flat", "Blizzard", "Striped" }
+local BAR_STYLE_NAMES = { "Flat", "Blizzard", "Striped", "Smooth", "Glass", "Minimal" }
 local CURVE_STYLE_NAMES = { "Crisp 2px", "Bold 3px", "Soft Fill" }
 local NUM_FMT_NAMES = { "Short", "Compact", "Full", "Exact" }
 
@@ -100,7 +102,8 @@ local function ApplyPalette()
         ApplyBoxState(entry, entry.hovered)
     end
     for _, entry in ipairs(themeDividers) do
-        entry.tex:SetTexture(palette.outline[1], palette.outline[2], palette.outline[3], entry.alpha)
+        local c = entry.role and palette[entry.role] or palette.outline
+        entry.tex:SetTexture(c[1], c[2], c[3], entry.alpha)
     end
     for _, entry in ipairs(themeTexts) do
         entry.widget:SetTextColor(RoleColor(entry.role))
@@ -116,6 +119,7 @@ local function ApplyPalette()
             b.label:SetTextColor(unpack(on and palette.accent or palette.ink))
         end
     end
+    if ApplyModalChrome then ApplyModalChrome() end
 end
 
 local function Divider(parent, alpha)
@@ -229,13 +233,16 @@ local function Commit(option, value)
     end
 end
 
-local pickerBacking, pickerHooked
+local pickerBacking, pickerHooked, pickerOrigStrata
 local function PickColor(option)
     local cfg, picker = Profiles.Current(), ColorPickerFrame
     local previous, theme = cfg[option.key], cfg.meterTheme
     picker:Hide()
     picker.func, picker.cancelFunc, picker.opacityFunc = nil, nil, nil
     picker.hasOpacity = false
+    if not pickerOrigStrata and picker.GetFrameStrata then
+        pickerOrigStrata = picker:GetFrameStrata()
+    end
     picker:SetFrameStrata("FULLSCREEN_DIALOG")
     if picker.Raise then picker:Raise() end
     if not pickerBacking and picker.CreateTexture then
@@ -247,8 +254,12 @@ local function PickColor(option)
     if pickerBacking then pickerBacking:Show() end
     if not pickerHooked and picker.HookScript then
         pickerHooked = true
-        picker:HookScript("OnHide", function()
+        picker:HookScript("OnHide", function(self)
             if pickerBacking then pickerBacking:Hide() end
+            if pickerOrigStrata and self.SetFrameStrata then
+                self:SetFrameStrata(pickerOrigStrata)
+                pickerOrigStrata = nil
+            end
         end)
     end
     picker:SetColorRGB(unpack(previous))
@@ -269,7 +280,7 @@ end
 
 local function Row(page, option, i, x, width, paired, reorder)
     local key, kind = option.key, option.kind
-    local parent = page.body or page
+    local parent = page.rowParent or page.body or page.content or page
     local row = CreateFrame(kind == "check" and "Button" or "Frame", nil, parent)
     width = width or WIDTH
     local height = option.description and 32 or ROW
@@ -381,6 +392,7 @@ local function Row(page, option, i, x, width, paired, reorder)
         row:SetScript("OnHide", Clear)
     end
     page[key] = control
+    return row
 end
 
 local function Message(_, text)
@@ -406,6 +418,182 @@ local function Confirm(action)
     end
 end
 
+ApplyModalChrome = function()
+    if not ioModal or not ioModal.box then return end
+    local cfg = Profiles.Current()
+    local snap = ns.db and ns.db.pixelSnap
+    if cfg and cfg.meterGlassStyle ~= false then
+        ns.ApplyGlassChrome(ioModal, ioModal.box, palette, 0.96, snap, 1)
+    else
+        ns.HideGlassChrome(ioModal)
+        ioModal.box:Set(palette.base, 0.99, palette.outline, 1, 0.35, snap)
+    end
+    ioModal.headerBox:Set(palette.chrome, 0.78, palette.outline, 0, 0, snap)
+    ioModal.headerDiv:SetTexture(palette.outline[1], palette.outline[2], palette.outline[3], 0.18)
+    ioModal.editBoxHost:Set(palette.field, 0.95, palette.outline, 1, 0.28, snap)
+    ioModal.title:SetTextColor(unpack(palette.accent))
+    ioModal.editBox:SetTextColor(unpack(palette.ink))
+    ApplyBoxState(ioModal.actionEntry, ioModal.actionEntry.hovered)
+    ioModal.actionBtn.label:SetTextColor(unpack(palette.accent))
+end
+
+local function CreateProfileIOModal()
+    local modal = CreateFrame("Frame", "TrashedProfileIOModal", UIParent)
+    modal:Hide()
+    modal:SetWidth(460); modal:SetHeight(270)
+    modal:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
+    modal:SetFrameStrata("FULLSCREEN_DIALOG"); modal:SetFrameLevel(40)
+    modal:SetToplevel(true); modal:SetClampedToScreen(true)
+    modal:SetMovable(true); modal:EnableMouse(true)
+    modal:SetScript("OnMouseDown", function(self) if self.Raise then self:Raise() end end)
+    modal.box = ns.MakeBox(modal)
+    tinsert(UISpecialFrames, "TrashedProfileIOModal")
+
+    local header = CreateFrame("Frame", nil, modal)
+    header:SetPoint("TOPLEFT", modal, "TOPLEFT"); header:SetPoint("TOPRIGHT", modal, "TOPRIGHT")
+    header:SetHeight(36); header:EnableMouse(true); header:RegisterForDrag("LeftButton")
+    modal.headerBox = ns.MakeBox(header)
+    modal.headerDiv = header:CreateTexture(nil, "OVERLAY")
+    modal.headerDiv:SetPoint("BOTTOMLEFT", header, "BOTTOMLEFT")
+    modal.headerDiv:SetPoint("BOTTOMRIGHT", header, "BOTTOMRIGHT")
+    modal.headerDiv:SetHeight(1)
+    header:SetScript("OnDragStart", function() if modal.Raise then modal:Raise() end; modal:StartMoving() end)
+    header:SetScript("OnDragStop", function() modal:StopMovingOrSizing() end)
+
+    modal.title = Text(header, "Export Profile", 13, "accent", true)
+    modal.title:SetPoint("LEFT", header, "LEFT", 14, 0)
+
+    local xBtn = Button(header, "×", 25, function() modal:Hide() end)
+    xBtn:SetPoint("RIGHT", header, "RIGHT", -10, 0)
+
+    local host = CreateFrame("Frame", nil, modal)
+    host:SetPoint("TOPLEFT", modal, "TOPLEFT", 14, -48)
+    host:SetPoint("TOPRIGHT", modal, "TOPRIGHT", -14, -48)
+    host:SetHeight(148)
+    host:EnableMouse(true)
+    modal.editBoxHost = ns.MakeBox(host)
+
+    local scroll = CreateFrame("ScrollFrame", nil, host)
+    scroll:SetPoint("TOPLEFT", host, "TOPLEFT", 6, -6)
+    scroll:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", -6, 6)
+    scroll:EnableMouse(true)
+    scroll:EnableMouseWheel(true)
+
+    local box = CreateFrame("EditBox", nil, scroll)
+    box:SetMultiLine(true)
+    box:SetAutoFocus(false)
+    box:SetMaxLetters(16384)
+    box:SetWidth(420)
+    box:SetHeight(136)
+    box:SetTextInsets(2, 2, 2, 2)
+    box:SetFont(ns.UIFont(false), 10, "")
+    box:SetTextColor(unpack(palette.ink))
+    scroll:SetScrollChild(box)
+    modal.scroll = scroll
+    modal.editBox = box
+
+    scroll:SetScript("OnMouseDown", function() box:SetFocus() end)
+    scroll:SetScript("OnMouseWheel", function(self, delta)
+        local cur = self:GetVerticalScroll()
+        local maxS = self:GetVerticalScrollRange()
+        self:SetVerticalScroll(ns.Clamp(cur - delta * 24, 0, maxS))
+    end)
+    box:SetScript("OnEscapePressed", function() modal:Hide() end)
+    box:SetScript("OnTextChanged", function(self)
+        local s = self:GetParent()
+        if s and s.UpdateScrollChildRect then s:UpdateScrollChildRect() end
+    end)
+    box:SetScript("OnCursorChanged", function(self, _, y, _, h)
+        local s = self:GetParent()
+        if not s then return end
+        local cur = s:GetVerticalScroll()
+        local viewH = s:GetHeight()
+        local top = -y
+        local bottom = top + h
+        if top < cur then
+            s:SetVerticalScroll(math.max(0, top))
+        elseif bottom > cur + viewH then
+            s:SetVerticalScroll(bottom - viewH)
+        end
+    end)
+
+    modal.status = modal:CreateFontString(nil, "OVERLAY")
+    modal.status:SetFont(ns.UIFont(false), 10, ns.FontFlags())
+    ns.SetShadow(modal.status)
+    modal.status:SetPoint("TOPLEFT", host, "BOTTOMLEFT", 0, -9)
+    modal.status:SetPoint("TOPRIGHT", host, "BOTTOMRIGHT", 0, -9)
+    modal.status:SetJustifyH("LEFT")
+    modal.status:SetTextColor(RoleColor("muted"))
+
+    local closeBtn = Button(modal, "Close", 78, function() modal:Hide() end)
+    closeBtn:SetPoint("BOTTOMRIGHT", modal, "BOTTOMRIGHT", -14, 12)
+
+    local selectBtn = Button(modal, "Select all", 86, function()
+        box:SetFocus()
+        box:HighlightText()
+    end)
+    selectBtn:SetPoint("RIGHT", closeBtn, "LEFT", -8, 0)
+    modal.selectBtn = selectBtn
+
+    local actionBtn = Button(modal, "Import", 88, function()
+        local ok, msg = Profiles.Import(box:GetText())
+        if ok then
+            modal.status:SetTextColor(unpack(palette.ready))
+            modal.status:SetText(msg)
+            if frame and frame.profiles and frame.profiles.message then
+                frame.profiles.message:SetText(msg)
+            end
+            ns.RefreshTrashedOptions()
+        else
+            modal.status:SetTextColor(unpack(palette.danger))
+            modal.status:SetText(msg)
+        end
+    end, true)
+    actionBtn:SetPoint("RIGHT", closeBtn, "LEFT", -8, 0)
+    local actionEntry = { box = actionBtn.box, role = "accent", borderRole = "accent", restAlpha = 0.65, hoverAlpha = 0.95, thickness = 1, opacity = 0.26 }
+    actionBtn.boxEntry = actionEntry
+    actionBtn:SetScript("OnEnter", function() actionEntry.hovered = true; ApplyBoxState(actionEntry, true) end)
+    actionBtn:SetScript("OnLeave", function() actionEntry.hovered = false; ApplyBoxState(actionEntry, false) end)
+    modal.actionBtn = actionBtn
+    modal.actionEntry = actionEntry
+
+    modal:SetScript("OnHide", function()
+        box:ClearFocus()
+    end)
+
+    ioModal = modal
+    ApplyModalChrome()
+end
+
+local function OpenProfileIO(mode)
+    if not ioModal then CreateProfileIOModal() end
+    ApplyModalChrome()
+    local box = ioModal.editBox
+    ioModal.scroll:SetVerticalScroll(0)
+    if mode == "export" then
+        ioModal.title:SetText("Export Profile")
+        ioModal.status:SetTextColor(RoleColor("muted"))
+        ioModal.status:SetText("Press Ctrl+C to copy. Share on Discord or import on another account.")
+        ioModal.actionBtn:Hide()
+        ioModal.selectBtn:Show()
+        box:SetText(Profiles.Export())
+        ioModal:Show()
+        if ioModal.Raise then ioModal:Raise() end
+        box:SetFocus()
+        box:HighlightText()
+    else
+        ioModal.title:SetText("Import Profile")
+        ioModal.status:SetTextColor(RoleColor("muted"))
+        ioModal.status:SetText("Paste a TRASHED1:... profile string and click Import.")
+        ioModal.selectBtn:Hide()
+        ioModal.actionBtn:Show()
+        box:SetText("")
+        ioModal:Show()
+        if ioModal.Raise then ioModal:Raise() end
+        box:SetFocus()
+    end
+end
+
 local function ProfilePage(page)
     frame.profiles = page
     local function Line(text, y, heading)
@@ -426,10 +614,10 @@ local function ProfilePage(page)
     end)
     preset:SetPoint("TOPLEFT", page, "TOPLEFT", 6, -50)
     preset.label:SetText("Choose a preset")
-    Line("Save the current look", 98, true)
-    Line("Name your copy. Recording, position and combat history are separate.", 120)
+    Line("Save the current look", 96, true)
+    Line("Name your copy. Recording, position and combat history are separate.", 117)
     page.name = Input(page, 196, 40)
-    page.name:SetPoint("TOPLEFT", page, "TOPLEFT", 6, -148)
+    page.name:SetPoint("TOPLEFT", page, "TOPLEFT", 6, -140)
     page.name:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
     local save = Button(page, "Save as new", 112, function()
         local name = page.name:GetText():match("^%s*(.-)%s*$")
@@ -439,7 +627,7 @@ local function ProfilePage(page)
         Message(ok, msg)
     end)
     save:SetPoint("LEFT", page.name, "RIGHT", 8, 0)
-    Line("Saved profiles", 196, true)
+    Line("Saved profiles", 185, true)
     page.saved = Dropdown(page, 196, function(b)
         local names = Profiles.Names()
         if #names == 0 then return Message(false, "No saved profiles yet. Save a look above first.") end
@@ -449,7 +637,7 @@ local function ProfilePage(page)
             page.message:SetText("")
         end, palette)
     end)
-    page.saved:SetPoint("TOPLEFT", page, "TOPLEFT", 6, -222)
+    page.saved:SetPoint("TOPLEFT", page, "TOPLEFT", 6, -208)
     page.saved.label:SetText("Choose a saved profile")
     local load = Button(page, "Load", 92, function()
         pending = nil
@@ -461,7 +649,15 @@ local function ProfilePage(page)
     update:SetPoint("LEFT", load, "RIGHT", 8, 0)
     local delete = Button(page, "Delete", 92, function() Confirm("Delete") end)
     delete:SetPoint("LEFT", update, "RIGHT", 8, 0)
-    page.message = Line("", 300)
+    local shareDiv = Divider(page, 0.14)
+    shareDiv:SetPoint("TOPLEFT", page, "TOPLEFT", 6, -280)
+    shareDiv:SetWidth(WIDTH - 12); shareDiv:SetHeight(1)
+    Line("Share & import", 290, true)
+    local exportBtn = Button(page, "Export", 110, function() OpenProfileIO("export") end)
+    exportBtn:SetPoint("TOPLEFT", page, "TOPLEFT", 6, -312)
+    local importBtn = Button(page, "Import", 110, function() OpenProfileIO("import") end)
+    importBtn:SetPoint("LEFT", exportBtn, "RIGHT", 8, 0)
+    page.message = Line("", 346)
 end
 
 local function BuildPreviewPane(header)
@@ -600,10 +796,13 @@ local function BuildPreviewPane(header)
     -- Quiet live config summary below sparkline
     local summary1 = Text(pane, "", 10, "muted", false, true)
     summary1:SetPoint("TOPLEFT", pane, "TOPLEFT", 2, -304)
+    summary1:SetWidth(PREVIEW_W - 4); summary1:SetJustifyH("LEFT"); if summary1.SetWordWrap then summary1:SetWordWrap(false) end
     local summary2 = Text(pane, "", 10, "muted", false, true)
     summary2:SetPoint("TOPLEFT", pane, "TOPLEFT", 2, -320)
+    summary2:SetWidth(PREVIEW_W - 4); summary2:SetJustifyH("LEFT"); if summary2.SetWordWrap then summary2:SetWordWrap(false) end
     local summary3 = Text(pane, "", 10, "muted", false, true)
     summary3:SetPoint("TOPLEFT", pane, "TOPLEFT", 2, -336)
+    summary3:SetWidth(PREVIEW_W - 4); summary3:SetJustifyH("LEFT"); if summary3.SetWordWrap then summary3:SetWordWrap(false) end
 
     preview = {
         pane = pane,
@@ -666,7 +865,8 @@ local function RefreshPreview(cfg)
     local startY = showHeader and 26 or 12
     local rowStep = compact and 28 or 23
     local rowH = compact and 24 or 21
-    local barTex = barStyle == 2 and ns.STOCK_BAR or ns.WHITE
+    local lsmName = type(cfg.meterBarTextureLSM) == "string" and cfg.meterBarTextureLSM or ""
+    local barTex, lsmActive = ns.ResolveBarTexture(barStyle, lsmName)
     local numFmt = cfg.meterNumberFormat or 1
     local fullNums = numFmt >= 3
     for i, r in ipairs(preview.rows) do
@@ -688,7 +888,7 @@ local function RefreshPreview(cfg)
         r.bar:SetTexture(barTex)
         r.bar:SetVertexColor(cr, cg, cb, baseAlpha * barOpacity)
         r.bar:SetWidth(math.max(8, math.floor(232 * d.share + 0.5)))
-        if barStyle == 3 and i % 2 == 0 then r.stripe:Show() else r.stripe:Hide() end
+        if not lsmActive and barStyle == 3 and i % 2 == 0 then r.stripe:Show() else r.stripe:Hide() end
         r.name:SetWidth(fullNums and 108 or 134)
         r.amt:SetText(ns.FormatNumber(d.amtVal, numFmt))
         r.dps:SetText(fullNums and "" or ns.FormatNumber(d.dpsVal, numFmt))
@@ -788,9 +988,10 @@ local function RefreshPreview(cfg)
     end
 
     local themeName = THEME_NAMES[cfg.meterTheme or 1] or "Follow UI"
-    local barName = BAR_STYLE_NAMES[barStyle] or "Flat"
+    local barName = lsmActive and lsmName or (BAR_STYLE_NAMES[barStyle] or "Flat")
     local curveName = CURVE_STYLE_NAMES[curveStyle] or "Crisp 2px"
-    preview.summary1:SetText("Theme: " .. themeName .. " · " .. (glass and "Glass" or "Solid"))
+    local scalePct = cfg.meterScale or 100
+    preview.summary1:SetText("Theme: " .. themeName .. " · " .. (glass and "Glass" or "Solid") .. " · " .. scalePct .. "%")
     preview.summary2:SetText("BG " .. (cfg.meterOpacity or 91) .. "% · Bars " .. (cfg.meterBarOpacity or 100) .. "% · " .. barName)
     preview.summary3:SetText("Nums: " .. (NUM_FMT_NAMES[numFmt] or "Short") .. " · " .. curveName .. " · TL " .. (cfg.timelineOpacity or 90) .. "%")
 end
@@ -828,11 +1029,49 @@ function ns.RefreshTrashedOptions()
         frame.tip:SetText(busy and "Preview available after combat." or "Preview a look before applying it.")
     end
     if group then
+        local content = page.content or page
         if page.customColors then
             local show = cfg.meterTheme == 8
             if show then page.customColors:Show() else page.customColors:Hide() end
             page.body:ClearAllPoints()
-            page.body:SetPoint("TOPLEFT", page, "TOPLEFT", 0, show and -2 * ROW or -ROW)
+            page.body:SetPoint("TOPLEFT", content, "TOPLEFT", 0, show and -2 * ROW or -ROW)
+            local lsmDelta = 0
+            if page.lsmRow and page.lsmOption then
+                local lsmList = ns.ListLSMTextures and ns.ListLSMTextures() or {}
+                local curLSM = type(cfg.meterBarTextureLSM) == "string" and cfg.meterBarTextureLSM or ""
+                local showLSM = #lsmList > 0 or curLSM ~= ""
+                if showLSM then
+                    lsmDelta = 1
+                    local items = { { label = "Built-in", value = "" } }
+                    local found = curLSM == ""
+                    for k = 1, #lsmList do
+                        if lsmList[k] == curLSM then found = true end
+                        items[#items + 1] = { label = lsmList[k], value = lsmList[k] }
+                    end
+                    if not found then
+                        items[#items + 1] = { label = curLSM .. " (missing)", value = curLSM }
+                    end
+                    page.lsmItems = items
+                    page.lsmControl.label:SetText(curLSM ~= "" and (found and curLSM or (curLSM .. " (missing)")) or "Built-in")
+                    page.lsmRow:Show()
+                else
+                    page.lsmItems = nil
+                    page.lsmRow:Hide()
+                end
+                if page.afterBar then
+                    page.afterBar:ClearAllPoints()
+                    page.afterBar:SetPoint("TOPLEFT", page.body, "TOPLEFT", 0, showLSM and -4 * ROW or -3 * ROW)
+                end
+                if page.afterBarTints then
+                    for idx = 1, #page.afterBarTints do
+                        local entry = page.afterBarTints[idx]
+                        if ((entry.row + 3 + lsmDelta) % 2) == 0 then entry.tint:Show() else entry.tint:Hide() end
+                    end
+                end
+            end
+            local totalRows = 1 + (show and 1 or 0) + 3 + lsmDelta + (page.afterBarRowCount or 0)
+            page.contentH = totalRows * ROW
+            if page.content then page.content:SetHeight(math.max(page.viewH, page.contentH)) end
         end
         if page.orderRows and page.getOrder then
             local list = page.getOrder(cfg)
@@ -841,7 +1080,7 @@ function ns.RefreshTrashedOptions()
                 local r = page.orderRows[id]
                 if r then
                     r:ClearAllPoints()
-                    r:SetPoint("TOPLEFT", page, "TOPLEFT", 0, -(baseY + (pos - 1) * rowH))
+                    r:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -(baseY + (pos - 1) * rowH))
                     if r.tint then
                         if (pos + (page.orderStartIdx or 0)) % 2 == 0 then r.tint:Show() else r.tint:Hide() end
                     end
@@ -869,6 +1108,7 @@ function ns.RefreshTrashedOptions()
                 else control:SetText(tostring(value)) end
             end
         end
+        if page.updateScroll then page.updateScroll() end
     end
     RefreshPreview(cfg)
 end
@@ -892,6 +1132,103 @@ end
 
 RaiseFrame = function()
     if frame and frame.Raise then frame:Raise() end
+end
+
+local function AttachScroll(page, bottomReserve)
+    local viewH = 384 - (bottomReserve or 0)
+    local scroll = CreateFrame("ScrollFrame", nil, page)
+    scroll:SetPoint("TOPLEFT", page, "TOPLEFT", 0, 0)
+    scroll:SetWidth(WIDTH); scroll:SetHeight(viewH)
+    scroll:EnableMouseWheel(true)
+
+    local content = CreateFrame("Frame", nil, scroll)
+    content:SetWidth(WIDTH); content:SetHeight(viewH)
+    scroll:SetScrollChild(content)
+
+    local track = CreateFrame("Frame", nil, page)
+    track:SetWidth(4)
+    track:SetPoint("TOPLEFT", page, "TOPRIGHT", 2, -2)
+    track:SetHeight(viewH - 4)
+    track:EnableMouse(true)
+    local trackBg = track:CreateTexture(nil, "BACKGROUND")
+    trackBg:SetAllPoints(track)
+    trackBg:SetTexture(palette.outline[1], palette.outline[2], palette.outline[3], 0.14)
+    themeDividers[#themeDividers + 1] = { tex = trackBg, alpha = 0.14 }
+
+    local thumb = CreateFrame("Button", nil, track)
+    thumb:SetWidth(4); thumb:SetHeight(32)
+    thumb:SetPoint("TOP", track, "TOP", 0, 0)
+    thumb:EnableMouse(true)
+    local thumbTex = thumb:CreateTexture(nil, "OVERLAY")
+    thumbTex:SetAllPoints(thumb)
+    thumbTex:SetTexture(palette.accent[1], palette.accent[2], palette.accent[3], 0.55)
+    themeDividers[#themeDividers + 1] = { tex = thumbTex, alpha = 0.55, role = "accent" }
+
+    page.scroll, page.content = scroll, content
+    page.viewH, page.contentH, page.scrollOffset = viewH, viewH, 0
+    local lastContentH = viewH
+
+    local function SetScroll(offset)
+        local curContentH = page.contentH or viewH
+        if curContentH ~= lastContentH then
+            lastContentH = curContentH
+            if scroll.UpdateScrollChildRect then scroll:UpdateScrollChildRect() end
+        end
+        local maxScroll = math.max(0, curContentH - viewH)
+        offset = ns.Clamp(offset, 0, maxScroll)
+        page.scrollOffset = offset
+        scroll:SetVerticalScroll(offset)
+        if maxScroll <= 0 then
+            track:Hide()
+            return
+        end
+        track:Show()
+        local trackH = track:GetHeight()
+        local thumbH = math.max(22, math.floor(trackH * (viewH / curContentH) + 0.5))
+        local travel = math.max(0, trackH - thumbH)
+        local y = (offset / maxScroll) * travel
+        thumb:SetHeight(thumbH)
+        thumb:ClearAllPoints()
+        thumb:SetPoint("TOP", track, "TOP", 0, -y)
+    end
+
+    page.setScroll = SetScroll
+    page.updateScroll = function() SetScroll(page.scrollOffset) end
+
+    scroll:SetScript("OnMouseWheel", function(_, delta)
+        SetScroll(page.scrollOffset - delta * 32)
+    end)
+
+    thumb:SetScript("OnMouseDown", function(_, button)
+        if button ~= "LeftButton" then return end
+        local maxScroll = math.max(0, (page.contentH or viewH) - viewH)
+        if maxScroll <= 0 then return end
+        local _, cy = GetCursorPosition()
+        local scale = track:GetEffectiveScale() or 1
+        local startY, startOffset = cy / scale, page.scrollOffset
+        track:SetScript("OnUpdate", function()
+            if not IsMouseButtonDown or not IsMouseButtonDown("LeftButton") then
+                track:SetScript("OnUpdate", nil)
+                return
+            end
+            local _, curY = GetCursorPosition()
+            local dy = startY - (curY / (track:GetEffectiveScale() or 1))
+            local travel = math.max(1, track:GetHeight() - thumb:GetHeight())
+            SetScroll(startOffset + (dy / travel) * maxScroll)
+        end)
+    end)
+    thumb:SetScript("OnMouseUp", function() track:SetScript("OnUpdate", nil) end)
+    track:SetScript("OnMouseDown", function(_, button)
+        if button ~= "LeftButton" then return end
+        local maxScroll = math.max(0, (page.contentH or viewH) - viewH)
+        if maxScroll <= 0 then return end
+        local _, cy = GetCursorPosition()
+        local top = track:GetTop() or 0
+        local frac = ns.Clamp((top - cy / (track:GetEffectiveScale() or 1)) / math.max(1, track:GetHeight()), 0, 1)
+        SetScroll(frac * maxScroll)
+    end)
+    page:SetScript("OnHide", function() track:SetScript("OnUpdate", nil) end)
+    track:Hide()
 end
 
 local function Create()
@@ -962,6 +1299,9 @@ local function Create()
         if group then
             local isMetricMenu = group.label == "Metric menu"
             local isFooterGroup = group.label == "Personal summary"
+            local isAppearance = group.label == "Appearance"
+            local bottomReserve = (isMetricMenu or isFooterGroup) and 22 or 0
+            AttachScroll(page, bottomReserve)
             local orderOpt
             if isMetricMenu or isFooterGroup then
                 for _, opt in ipairs(group.controls) do
@@ -975,13 +1315,22 @@ local function Create()
             end
             if isMetricMenu then
                 local help = Text(page, "Use ^ / v to reorder. Hiding a metric only removes it from the menu.", 10, "muted")
-                help:SetPoint("TOPLEFT", page, "TOPLEFT", 7, -338)
+                help:SetPoint("BOTTOMLEFT", page, "BOTTOMLEFT", 7, 3)
                 help:SetWidth(WIDTH - 14); help:SetJustifyH("LEFT")
             elseif isFooterGroup then
                 local help = Text(page, "Use ^ / v to reorder the bottom summary readout.", 10, "muted")
-                help:SetPoint("TOPLEFT", page, "TOPLEFT", 7, -156)
+                help:SetPoint("BOTTOMLEFT", page, "BOTTOMLEFT", 7, 3)
                 help:SetWidth(WIDTH - 14); help:SetJustifyH("LEFT")
             end
+            local lsmOpt
+            if isAppearance then
+                for _, opt in ipairs(group.controls) do
+                    if opt.key == "meterBarTextureLSM" then lsmOpt = opt; break end
+                end
+                page.lsmOption = lsmOpt
+                page.afterBarTints = {}
+            end
+            local inAfterBar = false
             local j, row = 1, 1
             while j <= #group.controls do
                 local option = group.controls[j]
@@ -991,9 +1340,9 @@ local function Create()
                     local nextOption = group.controls[j + 1]
                     if nextOption and nextOption.hidden then nextOption = nil end
                     if option.kind == "color" then
-                        local colors = CreateFrame("Frame", nil, page)
+                        local colors = CreateFrame("Frame", nil, page.content)
                         colors:SetWidth(WIDTH); colors:SetHeight(ROW)
-                        colors:SetPoint("TOPLEFT", page, "TOPLEFT", 0, -ROW)
+                        colors:SetPoint("TOPLEFT", page.content, "TOPLEFT", 0, -ROW)
                         page.customColors = colors
                         for k = 0, 2 do
                             local color = group.controls[j + k]
@@ -1006,8 +1355,9 @@ local function Create()
                             b.label:ClearAllPoints(); b.label:SetPoint("LEFT", b.swatch, "RIGHT", 5, 0)
                             page[color.key] = b
                         end
-                        page.body = CreateFrame("Frame", nil, page)
-                        page.body:SetWidth(WIDTH); page.body:SetHeight(ROW * (#group.controls - j - 2))
+                        page.body = CreateFrame("Frame", nil, page.content)
+                        page.body:SetWidth(WIDTH); page.body:SetHeight(ROW * (#group.controls - j - 2 + 1))
+                        page.rowParent = page.body
                         j, row = j + 3, 1
                     elseif isMetricMenu and orderOpt then
                         Row(page, option, row, nil, nil, false, {id = option.value, option = orderOpt, getOrder = HUD.MetricOrder})
@@ -1017,15 +1367,61 @@ local function Create()
                         j, row = j + 1, row + 1
                     elseif option.kind == "check" and not option.description and not isFooterGroup and nextOption and nextOption.kind == "check"
                         and #option.label <= 27 and #nextOption.label <= 27 then
-                        Row(page, option, row, 0, 188, true)
-                        Row(page, nextOption, row, 194, 188, true)
+                        local r1 = Row(page, option, row, 0, 188, true)
+                        local r2 = Row(page, nextOption, row, 194, 188, true)
+                        if inAfterBar and page.afterBarTints then
+                            page.afterBarTints[#page.afterBarTints + 1] = { row = row, tint = r1.tint }
+                            page.afterBarTints[#page.afterBarTints + 1] = { row = row, tint = r2.tint }
+                        end
                         j, row = j + 2, row + 1
                     else
-                        Row(page, option, row)
+                        local r = Row(page, option, row)
+                        if inAfterBar and page.afterBarTints then
+                            page.afterBarTints[#page.afterBarTints + 1] = { row = row, tint = r.tint }
+                        end
                         j, row = j + 1, row + 1
+                        if isAppearance and option.key == "meterBarStyle" and lsmOpt then
+                            local lsmRow = CreateFrame("Frame", nil, page.body)
+                            lsmRow:SetWidth(WIDTH); lsmRow:SetHeight(ROW)
+                            lsmRow:SetPoint("TOPLEFT", page.body, "TOPLEFT", 0, -3 * ROW)
+                            local tint = lsmRow:CreateTexture(nil, "BACKGROUND")
+                            tint:SetAllPoints(lsmRow); tint:SetTexture(1, 1, 1, .038)
+                            local label = Text(lsmRow, "LSM bar texture", 11, "ink")
+                            label:SetPoint("LEFT", lsmRow, "LEFT", 7, 0)
+                            label:SetWidth(WIDTH - 164); label:SetJustifyH("LEFT")
+                            local control = Dropdown(lsmRow, 148, function(b)
+                                if not page.lsmItems or #page.lsmItems == 0 then return end
+                                local cur = Profiles.Current().meterBarTextureLSM
+                                if type(cur) ~= "string" then cur = "" end
+                                ns.OpenPicker(b, page.lsmItems, cur, function(value)
+                                    Commit(lsmOpt, value)
+                                end, palette)
+                            end)
+                            control:SetPoint("RIGHT", lsmRow, "RIGHT", -6, 0)
+                            control.label:SetText("Built-in")
+                            lsmRow:Hide()
+                            page.lsmRow, page.lsmControl = lsmRow, control
+                            local afterBar = CreateFrame("Frame", nil, page.body)
+                            afterBar:SetWidth(WIDTH)
+                            afterBar:SetHeight(ROW * (#group.controls - j + 1))
+                            afterBar:SetPoint("TOPLEFT", page.body, "TOPLEFT", 0, -3 * ROW)
+                            page.afterBar = afterBar
+                            page.rowParent = afterBar
+                            inAfterBar = true
+                            row = 1
+                        end
                     end
                 end
             end
+            page.rowParent = nil
+            if isAppearance then
+                page.afterBarRowCount = row - 1
+                page.contentH = (1 + 3 + page.afterBarRowCount) * ROW
+            else
+                page.contentH = (row - 1) * (isMetricMenu and 32 or ROW)
+            end
+            page.content:SetHeight(math.max(page.viewH, page.contentH))
+            page.updateScroll()
         else ProfilePage(page) end
     end
 
@@ -1064,6 +1460,7 @@ local function Create()
     frame:SetScript("OnHide", function(self)
         self:UnregisterEvent("PLAYER_REGEN_DISABLED")
         self:UnregisterEvent("PLAYER_REGEN_ENABLED")
+        if ioModal and ioModal:IsShown() then ioModal:Hide() end
         EndPreview(false)
     end)
     frame:SetScript("OnEvent", function(_, event)

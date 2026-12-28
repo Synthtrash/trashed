@@ -19,6 +19,12 @@ local menu = {
     Metric("meterShowUtility", "Utility", "Interrupts, dispels and spell steals by player."),
     Metric("meterShowProcs", "Procs", "Damage and proc counts for Echoes and affixes."),
     Metric("meterShowType", "Damage type", "Your damage by school or ability origin."),
+    Metric("meterShowAbsorbs", "Absorbs", "Damage prevented by shields and absorbs."),
+    Metric("meterShowOverheal", "Overhealing", "Overhealing done by player and spell."),
+    Metric("meterShowDebuffs", "Debuffs", "Debuff uptime on enemies during combat."),
+    Metric("meterShowCooldowns", "Cooldowns", "Defensive and raid cooldowns used."),
+    Metric("meterShowAvoidable", "Enemy spells", "Enemy abilities and which players got hit."),
+    Metric("meterShowThreat", "Threat", "Live threat against your current target."),
 }
 local meterViews = {}
 for i, option in ipairs(menu) do meterViews[i], option.value = option.label, i end
@@ -89,10 +95,16 @@ local function Hidden(option)
     return option
 end
 
+local function ProfileOpt(option)
+    option.profile = true
+    return option
+end
+
 local hitDetails = Check("meterTimelineDetails", "Record boss and dummy hits", true)
 hitDetails.tooltip = "Keep the latest 4,096 boss and training dummy events per run, including procs and active effects."
 
-local secondViews = {"Damage", "Healing", "Taken", "Deaths", "Utility", "Procs"}
+local secondViews = {"Damage", "Healing", "Taken", "Deaths", "Utility", "Procs", "Absorbs", "Overhealing", "Debuffs", "Cooldowns", "Enemy spells", "Threat"}
+local strataLevels = {"LOW", "MEDIUM", "HIGH", "DIALOG"}
 
 local groups = {
     {label = "Recording", controls = {
@@ -107,11 +119,16 @@ local groups = {
         Range("meterTop", "Top abilities on hover (0 = off)", 5, 0, 10),
         Check("meterSecondWindow", "Show second meter window", false),
         Choice("meterSecondView", "Second window view", 2, secondViews),
+        Check("meterSyncSegments", "Sync Window 2 segment with Window 1", true),
+        Choice("meterAutoHide", "Auto-hide window", 1, {"Never", "Out of combat", "When solo", "Outside instances", "In combat"}),
+        Range("meterAutoHideAlpha", "Hidden opacity (%)", 0, 0, 80, 5),
+        Range("meterReportLines", "Chat report lines", 5, 1, 25),
+        Hidden(TextOpt("meterReportWhisper", "Last whisper target", "")),
         Check("meterSolo", "Show my damage abilities when solo", false),
         Choice("meterSoloFilter", "Solo ability filter", 1, soloFilters),
         Check("meterRaw", "Include overkill & overheal", false),
         Check("meterSplitPets", "Split pets from owner", false),
-        Range("meterX", "Meter X", 398, -1200, 1200),
+        Range("meterX", "Meter X", 398, -2560, 2560),
         Range("meterY", "Meter Y", -190, -900, 900),
         Hidden(Range("meter2X", "Second meter X", 398, -1200, 1200)),
         Hidden(Range("meter2Y", "Second meter Y", -380, -900, 900)),
@@ -121,25 +138,27 @@ local groups = {
         Hidden(Check("meter2ClickThrough", "Click-through second meter window", false)),
         Hidden(Check("meter2Custom", "Window 2 custom position/size", false)),
         Hidden(TextOpt("meter2Dock", "Window 2 dock offset", "")),
-        Hidden(Range("timelineOpacity", "Timeline glass opacity", 90, 55, 95)),
-        Hidden(Range("timelineChartMode", "Timeline chart mode", 1, 1, 2)),
-        Hidden(Range("timelineBottomMode", "Timeline bottom mode", 1, 1, 2)),
-        Hidden(Range("timelineCurveStyle", "Timeline curve style", 1, 1, 3)),
-        Hidden(Range("timelineGranularity", "Timeline granularity", 1, 1, 4)),
-        Hidden(Check("timelineAutoFreeze", "Auto-freeze timeline on hover", false)),
-        Hidden(Check("timelineAbbreviate", "Abbreviate timeline amounts", true)),
-        Hidden(Check("timelineGridlines", "Show timeline gridlines", true)),
-        Hidden(Check("timelineLaneUptime", "Show uptime lane", true)),
-        Hidden(Check("timelineLaneBurst", "Show burst lane", true)),
-        Hidden(Check("timelineLaneNearDeath", "Show near-death lane", true)),
-        Hidden(Check("timelineLaneDeath", "Show death lane", true)),
-        Hidden(Check("timelineLaneCDs", "Show major CDs lane", true)),
-        Hidden(TextOpt("timelineCols", "Timeline report columns", "2,3,4,5,6,7,8")),
+        Hidden(ProfileOpt(Range("timelineOpacity", "Timeline glass opacity", 90, 55, 95))),
+        Hidden(ProfileOpt(Range("timelineChartMode", "Timeline chart mode", 1, 1, 2))),
+        Hidden(ProfileOpt(Range("timelineBottomMode", "Timeline bottom mode", 1, 1, 2))),
+        Hidden(ProfileOpt(Range("timelineCurveStyle", "Timeline curve style", 1, 1, 3))),
+        Hidden(ProfileOpt(Range("timelineGranularity", "Timeline granularity", 1, 1, 4))),
+        Hidden(ProfileOpt(Check("timelineAutoFreeze", "Auto-freeze timeline on hover", false))),
+        Hidden(ProfileOpt(Check("timelineAbbreviate", "Abbreviate timeline amounts", true))),
+        Hidden(ProfileOpt(Check("timelineGridlines", "Show timeline gridlines", true))),
+        Hidden(ProfileOpt(Check("timelineLaneUptime", "Show uptime lane", true))),
+        Hidden(ProfileOpt(Check("timelineLaneBurst", "Show burst lane", true))),
+        Hidden(ProfileOpt(Check("timelineLaneNearDeath", "Show near-death lane", true))),
+        Hidden(ProfileOpt(Check("timelineLaneDeath", "Show death lane", true))),
+        Hidden(ProfileOpt(Check("timelineLaneCDs", "Show major CDs lane", true))),
+        Hidden(ProfileOpt(TextOpt("timelineCols", "Timeline report columns", "2,3,4,5,6,7,8"))),
     }},
     {label = "Layout", visual = true, controls = {
         meterWidth, meterRows,
         Range("meterRowHeight", "Meter row height", 21, 16, 36),
         Range("meterRowGap", "Gap between rows", 0, 0, 6),
+        Choice("meterStrata", "Window strata", 2, {"Low", "Medium", "High", "Dialog"}),
+        Range("meterScale", "Window scale (%)", 100, 70, 150, 5),
         Choice("meterColumns", "Player and ability columns", 1, meterColumns),
         Check("meterHeader", "Show meter header", true),
         Choice("meterHeaderStyle", "Header controls", 1, {"Icons", "Text (auto-slim)"}),
@@ -158,7 +177,8 @@ local groups = {
         Color("meterText", "Text", 0.94, 0.95, 0.98),
         Choice("meterFont", "Font", 1, {"Follow UI", "Friz Quadrata", "Arial Narrow", "Morpheus", "Skurri"}),
         Choice("meterOutline", "Text outline", 1, {"Follow UI", "None", "Outline", "Thick outline"}),
-        Choice("meterBarStyle", "Bar style", 1, {"Flat", "Blizzard", "Striped"}),
+        Choice("meterBarStyle", "Bar style", 1, {"Flat", "Blizzard", "Striped", "Smooth", "Glass", "Minimal"}),
+        Hidden(TextOpt("meterBarTextureLSM", "Custom LSM bar texture", "")),
         Choice("meterNumberFormat", "Number format", 1, {"Short (1.23M)", "Compact (1.2M)", "Full (1,234,567)", "Exact (1234567)"}),
         Range("meterFontSize", "Meter text size", 12, 10, 16),
         Range("meterOpacity", "Meter background opacity (%)", 91, 0, 100),
@@ -179,7 +199,7 @@ local groups = {
     {label = "Metric menu", visual = true, controls = (function()
         local list = {}
         for i = 1, #menu do list[i] = menu[i] end
-        list[#list + 1] = Hidden(TextOpt("meterMetricOrder", "Metric menu order", "1,2,3,4,5,6,7,8,9,10"))
+        list[#list + 1] = Hidden(TextOpt("meterMetricOrder", "Metric menu order", "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16"))
         return list
     end)()},
 }
@@ -187,6 +207,7 @@ local groups = {
 ns.TrashedSettings = {
     meterViews = meterViews,
     secondViews = secondViews,
+    strataLevels = strataLevels,
     menu = menu,
     MenuItems = MenuItems,
     MetricOrder = MetricOrder,

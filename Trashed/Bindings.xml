@@ -1,0 +1,22 @@
+<Bindings>
+    <Binding name="TRASHED_TOGGLE" header="TRASHED">
+        if Trashed_ToggleWindow then
+            Trashed_ToggleWindow()
+        end
+    </Binding>
+    <Binding name="TRASHED_TOGGLE2">
+        if Trashed_ToggleWindow2 then
+            Trashed_ToggleWindow2()
+        end
+    </Binding>
+    <Binding name="TRASHED_REPORT">
+        if Trashed_OpenReport then
+            Trashed_OpenReport()
+        end
+    </Binding>
+    <Binding name="TRASHED_RESET">
+        if Trashed_ResetLive then
+            Trashed_ResetLive()
+        end
+    </Binding>
+</Bindings>
