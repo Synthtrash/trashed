@@ -3010,7 +3010,7 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
         for j = f.offset+1, min(#f.series, f.offset+#colors) do
             local s = f.series[j]
             if s.strongest[i] then
-                local diff = abs(y - s[i] * st.pixelsPerUnit)
+                local diff = abs(y - (s[i] or 0) * st.pixelsPerUnit)
                 if diff < distance then best, distance = s.strongest[i], diff end
             end
         end
