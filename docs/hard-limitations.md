@@ -50,7 +50,7 @@ Read this document before changing any combat math, CLEU parsing, SavedVariables
   2. Trim `trace` to newest `2,000` hits
   3. Drop `trace` (`nil`)
   4. Strip per-spell bin maps (`a.sp`/`a.spO`/`a.spR`) from `timeline` bins
-  5. Drop verbose per-pull auxiliary maps (`enemyCasts`, `cdEvents`, `groupBuffs`, `enemySpells`, `debuffs`, `realHp`)
+  5. Drop verbose per-pull auxiliary maps (`enemyCasts`, `cdEvents`, `groupBuffs`, `enemySpells`, `debuffs`, `realHp`, `buffSpans`, `debuffSpans`)
   6. Drop `timeline`
   7. Trim oldest `pulls`
   8. Wipe `meter` only if even the bare summary cannot fit
@@ -67,6 +67,6 @@ Keep these invariants intact whenever refactoring:
 3. **Trial pull continuity:** Keep active Trials (`TRIAL_PHASE_RUNNING`) as one continuous pull across wave gaps and pass `trial` to `Engage` even if a Trial boss swings first. Only update `best.clearSeconds` on completed speed trials (`trial == 3`).
 4. **Council boss aliases (`Bosses.lua`):** Always keep `members` (encounter recognition) separate from `any`/`all` (kill completion) so Phase 1 deaths never mark multi-phase encounters killed.
 5. **Pet & source bounds:** Include `owner` in `MAX_PETS` overflow keys (`"pet:<owner>:<name>"`); collapse pet `takenBy`/`receivedBy` under owner; cap `"from:"` enemies and `run.spells`.
-6. **Timeline contracts:** Keep 4 Warcraft Logs tabs (`Sources | Targets | Abilities | Combat log` + `Split`), no `Raid` tab, no `<< >>` pagination on breakdown tables; handle `effects == 0` / `debuffs == 0` as `"Snapshot limit reached (256)"` (and never close CDs on `0`); keep `FoldPullReport` `Targets` tab-aware; keep `Summary only` + `Split` falling back cleanly to table mode; keep `MarkerTip` X-throttled and `burstWindows` nil-guarded.
+6. **Timeline contracts:** Keep 6 Warcraft Logs tabs (`Sources | Targets | Abilities | Combat log | Buffs | Debuffs` + `Split`), no `Raid` tab, no `<< >>` pagination on breakdown or aura tables; render pinned aura overlay bands on `"BORDER"` (above `"BACKGROUND"` plot fill, below `"ARTWORK"` curves) with `T.CoalesceBars` capping textures; keep `buffSpans`/`debuffSpans` session-relative (`<= 64` auras, `<= 128` pairs per aura); handle `effects == 0` / `debuffs == 0` via span fallback or `"Snapshot limit reached (256)"` (and never close CDs on `0`); keep `FoldPullReport` `Targets` tab-aware; keep `Summary only` + `Split` falling back cleanly to table mode; keep `MarkerTip` X-throttled and `burstWindows` nil-guarded.
 7. **Window 2 contracts:** Keep docked Window 1 drag/sync-resize working when `meter2Locked == true` (locked Window 2 only blocks independent moves); keep `W.SyncWindow2Segment` free of `and nil or`; keep `W.SyncSecondView` tracking `syncedSecondViewIdx` so Quick Switcher sticks; attach Auto-Hide hover handlers to `f.drag` without disabling mouse input.
 8. **Profile contracts:** Merge `TRASHED1:` imports onto `Profiles.Current()` instead of wiping omitted keys; cap import length (`16384`) and strip `[|%c]`; include `timeline*` visual settings in Profile Save/Load/Export/Import while keeping meter presets meter-only.

@@ -423,7 +423,7 @@ local config, active, lastSnap = nil, false, nil
         local function StripAuxMaps(m)
             local changed = false
             local mc = CloneShallow(m)
-            local keys = { "enemyCasts", "cdEvents", "groupBuffs", "enemySpells", "debuffs", "realHp" }
+            local keys = { "enemyCasts", "cdEvents", "groupBuffs", "enemySpells", "debuffs", "realHp", "buffSpans", "debuffSpans" }
             for i = 1, #keys do
                 local k = keys[i]
                 if mc[k] ~= nil then mc[k] = nil; changed = true end

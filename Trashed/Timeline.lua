@@ -21,7 +21,7 @@ local MAJOR_CD_NAMES = {
 }
 local channels = {"damage", "taken", "healing", "received"}
 local titles = {"Damage done", "Damage taken", "Healing done", "Healing received"}
-local sections = {"Sources", "Targets", "Abilities", "Combat log"}
+local sections = {"Sources", "Targets", "Abilities", "Combat log", "Buffs", "Debuffs"}
 local dimensions = {"source", "target", "id"}
 local rates = {"DPS", "DTPS", "HPS", "HPS"}
 local colors = {{.35,.83,1}, {1,.70,.28}, {.44,.91,.53}, {1,.48,.65}, {.76,.60,1}}
@@ -89,6 +89,23 @@ local T = {
     GRAN_LABELS = {"Auto", "0.25s", "0.5s", "1.0s"},
     ReportCols = columns,
     ColShort = colShort,
+    SECTION_WIDTHS = {74, 72, 76, 88, 60, 72},
+    AURA_BAND_COLORS = {
+        {.24, .88, .76},
+        {1.0, .78, .26},
+        {.76, .52, 1.0},
+        {1.0, .44, .56},
+    },
+    AURA_BUFF_COLOR = {.24, .88, .76},
+    AURA_DEBUFF_COLOR = {1.0, .58, .30},
+    AURA_TRACK_X = 348,
+    AURA_TRACK_W = 504,
+    AURA_MAX_BARS = 24,
+    AURA_HEADERS = {
+        {"Aura", 0, 224, "LEFT"},
+        {"Uptime", 224, 66, "RIGHT"},
+        {"Apps", 290, 52, "RIGHT"},
+    },
 }
 local EMPTY_CFG = {}
 
@@ -257,8 +274,305 @@ function T.CapListText(text, maxItems, maxChars)
     return table.concat(kept, ", ")
 end
 
+function T.SpanOverlap(spans, winA, winB)
+    if not spans or winB <= winA then return 0, 0 end
+    local total, windows = 0, 0
+    for i = 1, #spans - 1, 2 do
+        local s, e = spans[i], spans[i + 1]
+        if s and e and e > s and s < winB and e > winA then
+            local cs = s > winA and s or winA
+            local ce = e < winB and e or winB
+            if ce > cs then
+                total = total + (ce - cs)
+                windows = windows + 1
+            end
+        end
+    end
+    return total, windows
+end
+
+function T.AuraName(m, part, kind, id, namesMap)
+    if namesMap and namesMap[id] then return namesMap[id] end
+    if kind == "buff" then
+        if m and m.buffNames and m.buffNames[id] then return m.buffNames[id] end
+    else
+        if m and m.debuffNames and m.debuffNames[id] then return m.debuffNames[id] end
+        local d = part and part.debuffs and part.debuffs[id]
+        if type(d) == "table" and d.name then return d.name end
+    end
+    local sp = m and m.spells and m.spells[id]
+    if sp and sp.name then return sp.name end
+    if type(id) == "number" and GetSpellInfo then
+        local name = GetSpellInfo(id)
+        if name then return name end
+    end
+    return "Spell #" .. tostring(id)
+end
+
+function T.GetAuraSpans(f, kind)
+    local rec, part = f and f.rec, f and f.part
+    if not rec or not part then return nil, nil end
+    local m = rec.meter
+    local names
+    if Meter.AuraSpans then
+        local spans, mapNames = Meter.AuraSpans(rec, part, kind)
+        names = mapNames
+        if spans and next(spans) ~= nil then
+            if not names and m then
+                names = kind == "buff" and m.buffNames or m.debuffNames
+            end
+            return spans, names
+        end
+    end
+    local spans = kind == "buff" and part.buffSpans or part.debuffSpans
+    if not names and m then
+        names = kind == "buff" and m.buffNames or m.debuffNames
+    end
+    if spans and next(spans) ~= nil then return spans, names end
+    return nil, names
+end
+
+function T.ActiveAurasAt(f, kind, at)
+    local spansMap, namesMap = T.GetAuraSpans(f, kind)
+    if not spansMap then return nil end
+    local m, part = f.rec and f.rec.meter, f.part
+    local list, seen = {}, {}
+    for id, spans in pairs(spansMap) do
+        if type(spans) == "table" then
+            for i = 1, #spans - 1, 2 do
+                local s, e = spans[i], spans[i + 1]
+                if s and e and s <= at + 0.02 and e > at then
+                    local name = T.AuraName(m, part, kind, id, namesMap)
+                    if not seen[name] then
+                        seen[name] = true
+                        list[#list + 1] = name
+                    end
+                    break
+                end
+            end
+        end
+    end
+    table.sort(list)
+    return list
+end
+
+function T.AuraPinColor(f, kind, id)
+    local pins = f and f.pinnedAuras
+    if not pins then return nil end
+    for i = 1, #pins do
+        local pin = pins[i]
+        if pin.kind == kind and pin.id == id then
+            return T.AURA_BAND_COLORS[pin.colorIdx], i
+        end
+    end
+    return nil
+end
+
+function T.TogglePinAura(f, kind, id)
+    local pins = f.pinnedAuras
+    if not pins then
+        pins = {}
+        f.pinnedAuras = pins
+    end
+    for i = 1, #pins do
+        if pins[i].kind == kind and pins[i].id == id then
+            table.remove(pins, i)
+            if #pins == 0 then f.pinnedAuras = nil end
+            return false
+        end
+    end
+    local used = {}
+    for i = 1, #pins do used[pins[i].colorIdx] = true end
+    local colorIdx
+    if #pins >= #T.AURA_BAND_COLORS then
+        colorIdx = pins[1].colorIdx
+        table.remove(pins, 1)
+    else
+        for i = 1, #T.AURA_BAND_COLORS do
+            if not used[i] then colorIdx = i; break end
+        end
+    end
+    pins[#pins + 1] = {kind = kind, id = id, colorIdx = colorIdx or 1}
+    return true
+end
+
+function T.SortAuraRows(f)
+    if not f.auraRows then return end
+    local sortCol = f.auraSort or 2
+    local asc = f.auraAsc and true or false
+    table.sort(f.auraRows, function(a, b)
+        if sortCol == 1 then
+            if a.name ~= b.name then
+                if asc then return a.name < b.name end
+                return a.name > b.name
+            end
+            if a.uptimePct ~= b.uptimePct then return a.uptimePct > b.uptimePct end
+        elseif sortCol == 3 then
+            local aw, bw = a.windows or 0, b.windows or 0
+            if aw ~= bw then
+                if asc then return aw < bw end
+                return aw > bw
+            end
+            if a.uptimePct ~= b.uptimePct then return a.uptimePct > b.uptimePct end
+        else
+            if a.uptimePct ~= b.uptimePct then
+                if asc then return a.uptimePct < b.uptimePct end
+                return a.uptimePct > b.uptimePct
+            end
+            if a.fullPct ~= b.fullPct then
+                if asc then return a.fullPct < b.fullPct end
+                return a.fullPct > b.fullPct
+            end
+        end
+        if a.name ~= b.name then return a.name < b.name end
+        return tostring(a.id) < tostring(b.id)
+    end)
+end
+
+function T.BuildAuraRows(f, kind)
+    local rows = {}
+    local m, part = f.rec and f.rec.meter, f.part
+    if not part then
+        f.auraRows, f.auraKind, f.auraHasSpans = rows, kind, false
+        return rows
+    end
+    local fullA = f.start or 0
+    local fullB = fullA + (f.duration or 0)
+    local fullDur = max(0.01, f.duration or 0)
+    local winA = fullA + (f.left or 0)
+    local winB = fullA + (f.right or f.duration or 0)
+    local winDur = max(0.01, winB - winA)
+    local spansMap, namesMap = T.GetAuraSpans(f, kind)
+    f.auraHasSpans = spansMap ~= nil
+    if spansMap then
+        for id, spans in pairs(spansMap) do
+            if type(spans) == "table" and #spans >= 2 then
+                local fullSec, fullWin = T.SpanOverlap(spans, fullA, fullB)
+                if fullSec > 0 or #spans >= 2 then
+                    local activeSec, visWin = T.SpanOverlap(spans, winA, winB)
+                    rows[#rows + 1] = {
+                        id = id, kind = kind,
+                        name = T.AuraName(m, part, kind, id, namesMap),
+                        spans = spans,
+                        activeSec = activeSec,
+                        uptimePct = min(100, activeSec * 100 / winDur),
+                        fullSec = fullSec,
+                        fullPct = min(100, fullSec * 100 / fullDur),
+                        windows = visWin,
+                        fullWindows = fullWin,
+                        legacy = false,
+                    }
+                end
+            end
+        end
+    elseif kind == "buff" and part.buffs then
+        for id, secs in pairs(part.buffs) do
+            if type(secs) == "number" and secs > 0 then
+                local fullPct = min(100, secs * 100 / fullDur)
+                rows[#rows + 1] = {
+                    id = id, kind = kind,
+                    name = T.AuraName(m, part, kind, id, namesMap),
+                    spans = nil,
+                    activeSec = secs, uptimePct = fullPct,
+                    fullSec = secs, fullPct = fullPct,
+                    windows = nil, fullWindows = nil,
+                    legacy = true,
+                }
+            end
+        end
+    elseif kind == "debuff" and part.debuffs then
+        for id, entry in pairs(part.debuffs) do
+            local secs = type(entry) == "table" and (entry.secs or 0) or (type(entry) == "number" and entry or 0)
+            local apps = type(entry) == "table" and entry.apps or nil
+            if secs > 0 or (apps and apps > 0) then
+                local fullPct = min(100, secs * 100 / fullDur)
+                rows[#rows + 1] = {
+                    id = id, kind = kind,
+                    name = T.AuraName(m, part, kind, id, namesMap),
+                    spans = nil,
+                    activeSec = secs, uptimePct = fullPct,
+                    fullSec = secs, fullPct = fullPct,
+                    windows = apps, fullWindows = apps,
+                    legacy = true,
+                }
+            end
+        end
+    end
+    f.auraRows, f.auraKind = rows, kind
+    T.SortAuraRows(f)
+    return rows
+end
+
+function T.CoalesceBars(spans, winA, winB, trackW, maxBars)
+    local raw = {}
+    if not spans or winB <= winA then return raw end
+    local winSpan = max(0.001, winB - winA)
+    for i = 1, #spans - 1, 2 do
+        local s, e = spans[i], spans[i + 1]
+        if s and e and e > s and s < winB and e > winA then
+            local cs = s > winA and s or winA
+            local ce = e < winB and e or winB
+            local px1 = (cs - winA) * trackW / winSpan
+            local px2 = max(px1 + 2, (ce - winA) * trackW / winSpan)
+            if px2 > trackW then
+                px2 = trackW
+                if px1 > px2 - 2 then px1 = max(0, px2 - 2) end
+            end
+            raw[#raw + 1] = {px1, px2}
+        end
+    end
+    if #raw <= 1 then return raw end
+    table.sort(raw, function(a, b)
+        if a[1] ~= b[1] then return a[1] < b[1] end
+        return a[2] < b[2]
+    end)
+    local out = {raw[1]}
+    for i = 2, #raw do
+        local cur = out[#out]
+        local nxt = raw[i]
+        if nxt[1] <= cur[2] + 1 then
+            if nxt[2] > cur[2] then cur[2] = nxt[2] end
+        else
+            out[#out + 1] = nxt
+        end
+    end
+    while #out > maxBars do
+        local bestIdx, bestGap = 1, out[2][1] - out[1][2]
+        for i = 2, #out - 1 do
+            local gap = out[i + 1][1] - out[i][2]
+            if gap < bestGap then bestIdx, bestGap = i, gap end
+        end
+        if out[bestIdx + 1][2] > out[bestIdx][2] then
+            out[bestIdx][2] = out[bestIdx + 1][2]
+        end
+        table.remove(out, bestIdx + 1)
+    end
+    return out
+end
+
 function T.MajorCDWindows(f)
     local m, number = f.rec and f.rec.meter, f.part and f.part.number
+    local spansMap, namesMap = T.GetAuraSpans(f, "buff")
+    if spansMap then
+        local windows = {}
+        for id, spans in pairs(spansMap) do
+            local name = T.AuraName(m, f.part, "buff", id, namesMap)
+            if name and MAJOR_CD_NAMES[name:lower()] and type(spans) == "table" then
+                for i = 1, #spans - 1, 2 do
+                    local s, e = spans[i], spans[i + 1]
+                    if s and e and e > s then
+                        windows[#windows + 1] = {name = name, startT = s, endT = max(e, s + .5)}
+                    end
+                end
+            end
+        end
+        table.sort(windows, function(a, b)
+            if a.startT ~= b.startT then return a.startT < b.startT end
+            return a.name < b.name
+        end)
+        f.majorCDs = #windows > 0 and windows or nil
+        return
+    end
     local trace = m and m.trace
     local effects = trace and trace.effects
     if not trace or not effects or not number then f.majorCDs = nil; return end
@@ -1458,6 +1772,8 @@ function T.DirtyKey(f, rec, focus, raw)
         tostring(T.LaneOn(cfg, "timelineLaneUptime")), tostring(T.LaneOn(cfg, "timelineLaneBurst")),
         tostring(T.LaneOn(cfg, "timelineLaneNearDeath")), tostring(T.LaneOn(cfg, "timelineLaneDeath")),
         tostring(T.LaneOn(cfg, "timelineLaneCDs")),
+        f.auraOffset or 0, f.auraSort or 2, tostring(f.auraAsc or false),
+        tostring(f.pinnedAuras and #f.pinnedAuras or 0),
     }, "|")
 end
 
@@ -1484,6 +1800,7 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
         texts = {}, buttons = {}, tabs = {}, marks = {}, ticks = {}, levels = {},
         hgrids = {}, vgrids = {}, chartBtns = {},
         filters = {}, views = {}, reportHeaders = {}, reportRows = {}, logRows = {},
+        auraHeaders = {}, auraRows = {}, auraBands = {},
         swatches = {}, markKeys = {},
     }
     local ui, fn = {}, {}
@@ -1681,7 +1998,7 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
     ui.peakLabel = fn.Text(st.chart, 640, 113, 108, 16, 11, true, "RIGHT")
     ui.uptime = fn.Text(st.chart, 14, 334, W-28, 16, 10)
     fn.Expand(ui.uptime, "Estimated from your swings, including misses.")
-    ui.summary = fn.Text(st.chart, 440, 357, 430, 22, 12, true, "RIGHT")
+    ui.summary = fn.Text(st.chart, 540, 357, 330, 22, 12, true, "RIGHT")
     ui.interval = fn.Text(st.chart, 14, 384, 440, 22, 12, true)
     ui.cursorLabel = fn.Text(st.chart, 458, 384, 70, 22, 11, false, "RIGHT")
     ui.here = fn.Text(st.chart, 532, 384, 114, 22, 11, true, "RIGHT")
@@ -1773,6 +2090,7 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
     function fn.Reset()
         f.left, f.span, f.filters, f.combined = 0, nil, {}, false
         f.avoidOnly = false
+        f.auraOffset, f.pinnedAuras = 0, nil
         f.section, f.sort, f.ascending = f.section or 3, 2, false
         fn.ClearSelection()
     end
@@ -1814,6 +2132,7 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
         f.cmp, f.cmpSum, f.cmpTotal, f.cmpDur, f.cmpDps, f.cmpMelee, f.cmpMeleePct = nil, nil, nil, nil, nil, nil, nil
         f.cmpMate, f.cmpSpells, f.capInfo = nil, nil, nil
         f.report = nil
+        f.auraRows, f.auraOffset, f.pinnedAuras, f.auraSort, f.auraAsc, f.auraKind, f.auraHasSpans = nil, 0, nil, nil, nil, nil, nil
         f.names, f.sum, f.section = nil, nil, nil
         f.majorCDs, f.cdEffectsRef, f.cdParseCache = nil, nil, nil
         f.frozen, f.manualFrozen, f.hoverFrozen = false, false, false
@@ -2279,25 +2598,30 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
     end)
     st.capBadge:Hide()
 
-    for i, name in ipairs(sections) do
-        local b = fn.Button(st.chart, 14 + (i - 1) * 96, 356, 92, 24, name, function()
-            f.section, f.reportOffset = i, 0
-            f.overRow = nil
-            if f.exact and T.BottomMode() == 2 then
-                fn.SetCfg("timelineBottomMode", 1)
-            else
-                f:Draw()
-            end
-        end)
-        b.label.size = 11
-        b.underline = b:CreateTexture(nil, "OVERLAY")
-        b.underline:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT", 0, 0)
-        b.underline:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", 0, 0)
-        b.underline:SetHeight(2); b.underline:Hide()
-        st.views[i] = b
+    do
+        local bx = 14
+        for i, name in ipairs(sections) do
+            local bw = T.SECTION_WIDTHS[i]
+            local b = fn.Button(st.chart, bx, 356, bw, 24, name, function()
+                f.section, f.reportOffset, f.auraOffset = i, 0, 0
+                f.overRow = nil
+                if f.exact and T.BottomMode() == 2 then
+                    fn.SetCfg("timelineBottomMode", 1)
+                else
+                    f:Draw()
+                end
+            end)
+            b.label.size = 11
+            b.underline = b:CreateTexture(nil, "OVERLAY")
+            b.underline:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT", 0, 0)
+            b.underline:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", 0, 0)
+            b.underline:SetHeight(2); b.underline:Hide()
+            st.views[i] = b
+            bx = bx + bw + 4
+        end
     end
 
-    st.splitBtn = fn.Button(st.chart, 402, 356, 52, 24, "Split", function()
+    st.splitBtn = fn.Button(st.chart, 484, 356, 50, 24, "Split", function()
         fn.SetCfg("timelineBottomMode", T.BottomMode() == 2 and 1 or 2)
     end)
     st.splitBtn.label.size = 10
@@ -2385,6 +2709,18 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
                     end
                 end
             end
+        end
+        local activeBuffs = T.ActiveAurasAt(f, "buff", at)
+        if activeBuffs and #activeBuffs > 0 then
+            t:AddLine("Buffs: " .. T.CapListText(table.concat(activeBuffs, ", "), 8, 160),
+                T.AURA_BUFF_COLOR[1], T.AURA_BUFF_COLOR[2], T.AURA_BUFF_COLOR[3], true)
+            found = true
+        end
+        local activeDebuffs = T.ActiveAurasAt(f, "debuff", at)
+        if activeDebuffs and #activeDebuffs > 0 then
+            t:AddLine("Debuffs: " .. T.CapListText(table.concat(activeDebuffs, ", "), 8, 160),
+                T.AURA_DEBUFF_COLOR[1], T.AURA_DEBUFF_COLOR[2], T.AURA_DEBUFF_COLOR[3], true)
+            found = true
         end
         if not found then
             t:AddLine("No markers in this spot", p.muted[1], p.muted[2], p.muted[3])
@@ -2569,6 +2905,259 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
                 x = x + col[2]
             end
             st.reportRows[i] = row
+        end
+    end
+
+    st.auras = CreateFrame("Frame", nil, st.chart)
+    T.Place(st.auras, st.chart, 14, 410, W - 28, 140)
+    st.auras:EnableMouseWheel(true)
+    st.auras:Hide()
+    ui.noAuras = fn.Text(st.auras, 0, 36, W - 28, 40, 12, false, "CENTER")
+    ui.auraTimelineHdr = fn.Text(st.auras, T.AURA_TRACK_X, 0, 508, 20, 11, true, "LEFT")
+    st.auraOverlay = CreateFrame("Frame", nil, st.auras)
+    st.auraOverlay:SetAllPoints(st.auras)
+    st.auraOverlay:SetFrameLevel(st.auras:GetFrameLevel() + 5)
+    st.auraCursor = st.auraOverlay:CreateTexture(nil, "OVERLAY")
+    st.auraCursor:Hide()
+
+    function fn.ScrollAuras(delta)
+        local n = f.auraRows and #f.auraRows or 0
+        f.auraOffset = ns.Clamp((f.auraOffset or 0) + delta, 0, max(0, n - #st.auraRows))
+        fn.PaintAuras()
+    end
+
+    st.auras:SetScript("OnMouseWheel", function(_, delta) fn.ScrollAuras(-delta) end)
+
+    function fn.SortAurasBy(b)
+        local idx = b.index or 2
+        if (f.auraSort or 2) == idx then
+            f.auraAsc = not f.auraAsc
+        else
+            f.auraSort, f.auraAsc = idx, idx == 1
+        end
+        f.auraOffset = 0
+        T.SortAuraRows(f)
+        fn.PaintAuras()
+    end
+
+    function fn.AuraRowTip(row)
+        local r = f.auraRows and f.auraRows[(f.auraOffset or 0) + row.position]
+        if not r then return end
+        local p = f.palette
+        local pinCol = T.AuraPinColor(f, r.kind, r.id)
+        local defCol = r.kind == "buff" and T.AURA_BUFF_COLOR or T.AURA_DEBUFF_COLOR
+        local titleCol = pinCol or defCol
+        local t = GameTooltip
+        t:SetOwner(row, T.TipAnchor(row))
+        t:ClearLines()
+        t:AddLine(r.name, titleCol[1], titleCol[2], titleCol[3])
+        local fullDur = max(0.01, f.duration or 0)
+        if r.legacy then
+            t:AddDoubleLine("Full pull uptime", fmt("%.1f%% · %.2fs / %.2fs", r.fullPct, r.fullSec, fullDur), 1, 1, 1, 1, 1, 1)
+            if r.windows then
+                t:AddDoubleLine("Applications", Comma(r.windows), 1, 1, 1, 1, 1, 1)
+            end
+            t:AddLine("Legacy recording without interval timestamps. Record a new pull to view timeline bars and pin overlay bands.", p.muted[1], p.muted[2], p.muted[3], true)
+        else
+            local winDur = max(0.01, (f.right or f.duration or 0) - (f.left or 0))
+            t:AddDoubleLine("Visible range uptime", fmt("%.1f%% · %.2fs / %.2fs", r.uptimePct, r.activeSec, winDur), 1, 1, 1, 1, 1, 1)
+            t:AddDoubleLine("Full pull uptime", fmt("%.1f%% · %.2fs / %.2fs", r.fullPct, r.fullSec, fullDur), p.muted[1], p.muted[2], p.muted[3], 1, 1, 1)
+            t:AddDoubleLine("Windows (visible / pull)", fmt("%d / %d", r.windows or 0, r.fullWindows or 0), p.muted[1], p.muted[2], p.muted[3], 1, 1, 1)
+            local winA = (f.start or 0) + (f.left or 0)
+            local winB = (f.start or 0) + (f.right or f.duration or 0)
+            local list = {}
+            if r.spans then
+                for i = 1, #r.spans - 1, 2 do
+                    local s, e = r.spans[i], r.spans[i + 1]
+                    if s and e and e > s and s < winB and e > winA then
+                        list[#list + 1] = {s, e}
+                    end
+                end
+                if #list == 0 then
+                    for i = 1, #r.spans - 1, 2 do
+                        local s, e = r.spans[i], r.spans[i + 1]
+                        if s and e and e > s then list[#list + 1] = {s, e} end
+                    end
+                end
+            end
+            if #list > 0 then
+                t:AddLine(" ")
+                local start = f.start or 0
+                for i = 1, min(#list, 6) do
+                    local seg = list[i]
+                    t:AddLine(T.Clock(max(0, seg[1] - start), f.precise) .. " - " .. T.Clock(max(0, seg[2] - start), f.precise), p.ink[1], p.ink[2], p.ink[3])
+                end
+                if #list > 6 then
+                    t:AddLine(fmt("+%d more windows", #list - 6), p.muted[1], p.muted[2], p.muted[3])
+                end
+            end
+            t:AddLine(" ")
+            t:AddLine(pinCol and "Pinned on graph · Left-click to unpin · Right-click to clear all pins" or "Left-click to pin overlay band on graph · Right-click to clear all pins", p.accent[1], p.accent[2], p.accent[3], true)
+        end
+        t:Show()
+    end
+
+    function fn.DrawAuraBands()
+        local pins = f.pinnedAuras
+        local used, ph = 0, f.plotH or PH
+        if pins and #pins > 0 and f.rec and f.part then
+            local winA = (f.start or 0) + (f.left or 0)
+            local winB = (f.start or 0) + (f.right or f.duration or 0)
+            if winB > winA then
+                for _, pin in ipairs(pins) do
+                    local spansMap = T.GetAuraSpans(f, pin.kind)
+                    local spans = spansMap and spansMap[pin.id]
+                    local col = T.AURA_BAND_COLORS[pin.colorIdx]
+                    if type(spans) == "table" and col then
+                        local segs = T.CoalesceBars(spans, winA, winB, PW, 32)
+                        for i = 1, #segs do
+                            local px1, px2 = segs[i][1], segs[i][2]
+                            local w = max(2, px2 - px1)
+                            if px1 + w > PW then w = max(1, PW - px1) end
+                            used = used + 1
+                            local band = st.auraBands[used]
+                            if not band then
+                                band = {
+                                    fill = st.plot:CreateTexture(nil, "BORDER"),
+                                    cap = st.plot:CreateTexture(nil, "OVERLAY"),
+                                }
+                                st.auraBands[used] = band
+                            end
+                            T.Place(band.fill, st.plot, px1, 0, w, ph)
+                            band.fill:SetTexture(col[1], col[2], col[3], .16)
+                            band.fill:Show()
+                            T.Place(band.cap, st.plot, px1, 0, w, 2)
+                            band.cap:SetTexture(col[1], col[2], col[3], .85)
+                            band.cap:Show()
+                        end
+                    end
+                end
+            end
+        end
+        for i = used + 1, #st.auraBands do
+            st.auraBands[i].fill:Hide()
+            st.auraBands[i].cap:Hide()
+        end
+    end
+
+    function fn.AuraClick(row, button)
+        if button == "RightButton" then
+            if f.pinnedAuras and #f.pinnedAuras > 0 then
+                f.pinnedAuras = nil
+                fn.DrawAuraBands()
+                fn.PaintAuras()
+                if f.index then fn.Inspect(f.index, f.selected, true) end
+                return
+            end
+            fn.Close(row, button)
+            return
+        end
+        local r = f.auraRows and f.auraRows[(f.auraOffset or 0) + row.position]
+        if not r or r.legacy or not r.spans then return end
+        T.TogglePinAura(f, r.kind, r.id)
+        fn.DrawAuraBands()
+        fn.PaintAuras()
+        if f.index then fn.Inspect(f.index, f.selected, true) end
+        if GameTooltip:IsOwned(row) and GameTooltip:IsShown() then fn.AuraRowTip(row) end
+    end
+
+    function fn.PaintAuras()
+        local p = f.palette
+        if not p then return end
+        local rows = f.auraRows or {}
+        local n = #rows
+        local sortCol = f.auraSort or 2
+        local asc = f.auraAsc and true or false
+        f.auraOffset = ns.Clamp(f.auraOffset or 0, 0, max(0, n - #st.auraRows))
+        for i, b in ipairs(st.auraHeaders) do
+            local label = T.AURA_HEADERS[i][1]
+            if sortCol == i then label = label .. (asc and " ^" or " v") end
+            T.Paint(b.label, label, sortCol == i and p.accent or p.ink)
+        end
+        T.Paint(ui.auraTimelineHdr, "Timeline  (click row to pin band · right-click to clear)", p.muted)
+        local winA = (f.start or 0) + (f.left or 0)
+        local winB = (f.start or 0) + (f.right or f.duration or 0)
+        for i, row in ipairs(st.auraRows) do
+            local r = rows[i + f.auraOffset]
+            if r then
+                local pinCol = T.AuraPinColor(f, r.kind, r.id)
+                local defCol = r.kind == "buff" and T.AURA_BUFF_COLOR or T.AURA_DEBUFF_COLOR
+                local barCol = pinCol or defCol
+                if pinCol then
+                    row.bg:SetTexture(pinCol[1], pinCol[2], pinCol[3], .14)
+                    row.stripe:SetTexture(pinCol[1], pinCol[2], pinCol[3], 1)
+                    row.stripe:Show()
+                else
+                    row.bg:SetTexture(1, 1, 1, i % 2 == 1 and .04 or .015)
+                    row.stripe:Hide()
+                end
+                T.Paint(row.cells[1], r.name, pinCol or (r.legacy and p.muted or p.ink))
+                T.Paint(row.cells[2], fmt("%.1f%%", r.uptimePct or 0), r.uptimePct > 0 and p.ink or p.muted)
+                T.Paint(row.cells[3], r.windows and Comma(r.windows) or "-", (r.windows and r.windows > 0) and p.ink or p.muted)
+                row.track:SetTexture(1, 1, 1, r.legacy and .03 or .06)
+                local barUsed = 0
+                if not r.legacy and r.spans and winB > winA then
+                    local segs = T.CoalesceBars(r.spans, winA, winB, T.AURA_TRACK_W, T.AURA_MAX_BARS)
+                    for k = 1, #segs do
+                        barUsed = barUsed + 1
+                        local bar = row.bars[barUsed]
+                        local px1, px2 = segs[k][1], segs[k][2]
+                        T.Place(bar, row, T.AURA_TRACK_X + px1, 4, max(2, px2 - px1), 12)
+                        bar:SetTexture(barCol[1], barCol[2], barCol[3], pinCol and .90 or .68)
+                        bar:Show()
+                    end
+                end
+                for k = barUsed + 1, #row.bars do row.bars[k]:Hide() end
+                row:Show()
+                if GameTooltip:IsOwned(row) and GameTooltip:IsShown() then fn.AuraRowTip(row) end
+            else
+                row:Hide()
+            end
+        end
+        if n == 0 then
+            local emptyTxt = f.section == 5 and "No buffs recorded for this pull" or "No debuffs recorded for this pull"
+            T.Paint(ui.noAuras, emptyTxt, p.muted)
+            ui.noAuras:Show()
+        else
+            ui.noAuras:Hide()
+        end
+    end
+
+    do
+        for i, spec in ipairs(T.AURA_HEADERS) do
+            local b = fn.Button(st.auras, spec[2], 0, spec[3], 20, spec[1], fn.SortAurasBy)
+            b.index = i
+            T.Place(b.label, b, 5, 0, max(8, spec[3] - 10), 20)
+            b.label:SetJustifyH(spec[4])
+            fn.AttachTip(b, "Click to sort")
+            st.auraHeaders[i] = b
+        end
+        for i = 1, 6 do
+            local row = CreateFrame("Button", nil, st.auras)
+            row.position, row.cells, row.bars = i, {}, {}
+            T.Place(row, st.auras, 0, i * 20, W - 28, 20)
+            row.bg = row:CreateTexture(nil, "BACKGROUND"); row.bg:SetAllPoints(row)
+            row.stripe = row:CreateTexture(nil, "ARTWORK"); T.Place(row.stripe, row, 0, 0, 3, 20)
+            row:SetHighlightTexture(ns.WHITE); row:GetHighlightTexture():SetVertexColor(1, 1, 1, .09)
+            row:EnableMouseWheel(true)
+            row:SetScript("OnMouseWheel", function(_, delta) fn.ScrollAuras(-delta) end)
+            if row.RegisterForClicks then row:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
+            row:SetScript("OnClick", fn.AuraClick)
+            row:SetScript("OnEnter", fn.AuraRowTip)
+            row:SetScript("OnLeave", fn.LeaveTip)
+            row:SetScript("OnHide", fn.LeaveTip)
+            row.cells[1] = fn.Text(row, 6, 0, 214, 20, 11, true, "LEFT")
+            row.cells[2] = fn.Text(row, 224, 0, 62, 20, 11, false, "RIGHT")
+            row.cells[3] = fn.Text(row, 290, 0, 48, 20, 11, false, "RIGHT")
+            row.track = row:CreateTexture(nil, "BORDER")
+            T.Place(row.track, row, T.AURA_TRACK_X, 4, T.AURA_TRACK_W, 12)
+            row.track:SetTexture(1, 1, 1, .06)
+            for k = 1, T.AURA_MAX_BARS do
+                local bar = row:CreateTexture(nil, "ARTWORK")
+                bar:Hide()
+                row.bars[k] = bar
+            end
+            st.auraRows[i] = row
         end
     end
 
@@ -2879,9 +3468,28 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
         f.selected = selected
         local e = f.logEntries[selected]
         if cm == 2 then
+            st.auraCursor:Hide()
             fn.Highlight(i, e)
             return
         end
+        if st.auras:IsShown() then
+            local kind = f.section == 5 and "buff" or "debuff"
+            local frac = (i - 0.5) / max(1, f.count)
+            T.Place(st.auraCursor, st.auraOverlay, T.AURA_TRACK_X + frac * T.AURA_TRACK_W, 20, 1, 120)
+            st.auraCursor:SetTexture(p.accent[1], p.accent[2], p.accent[3], .85)
+            st.auraCursor:Show()
+            local at = f.start + f.left + (i - 0.5) * f.step
+            local list = T.ActiveAurasAt(f, kind, at)
+            if list then
+                local activeTxt = #list > 0 and T.CapListText(table.concat(list, ", "), 10, 140) or "None"
+                T.Paint(ui.headline, "Active " .. (kind == "buff" and "buffs" or "debuffs") .. " at " .. T.Clock(at - f.start, f.precise) .. "  ·  " .. activeTxt, p.ink)
+            else
+                T.Paint(ui.headline, "Interval bars require a new recording · Showing aggregate pull uptime", p.muted)
+            end
+            fn.Highlight(i, e)
+            return
+        end
+        st.auraCursor:Hide()
         if st.extra:IsShown() then
             local signals = f.signals[i]
             local names = {}
@@ -2958,28 +3566,39 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
         end
         if f.tab == 1 and proc then text = text .. "  ·  Your procs: " .. T.Procs(proc) end
         T.Paint(ui.totals, text, p.ink)
-        local buffs
-        if e.effects == 0 then
-            buffs = "Snapshot limit reached (256)"
-        elseif (f.tab == 1 or f.tab == 3) and e.source and m and m.player and e.source ~= m.player and not e.effects then
-            buffs = "Not recorded for pets/raidmates"
-        elseif e.effects and m.trace.effects and m.trace.effects[e.effects] then
+        local buffs, warnCap
+        if e.effects and e.effects ~= 0 and m.trace and m.trace.effects and m.trace.effects[e.effects] then
             buffs = T.CapListText(m.trace.effects[e.effects], 16, 280)
         else
-            buffs = "None recorded"
+            local fb = T.ActiveAurasAt(f, "buff", f.start + e.t)
+            if fb and #fb > 0 then
+                buffs = T.CapListText(table.concat(fb, ", "), 16, 280)
+            elseif e.effects == 0 then
+                buffs, warnCap = "Snapshot limit reached (256)", true
+            elseif (f.tab == 1 or f.tab == 3) and e.source and m and m.player and e.source ~= m.player and not e.effects then
+                buffs = "Not recorded for pets/raidmates"
+            else
+                buffs = "None recorded"
+            end
         end
         local debuffTxt = ""
-        if e.debuffs == 0 then
-            debuffTxt = "  ·  Target debuffs: Snapshot limit reached (256)"
-        elseif e.debuffs and m.trace.debuffs and m.trace.debuffs[e.debuffs] then
+        if e.debuffs and e.debuffs ~= 0 and m.trace and m.trace.debuffs and m.trace.debuffs[e.debuffs] then
             debuffTxt = "  ·  Target debuffs: " .. T.CapListText(m.trace.debuffs[e.debuffs], 16, 280)
+        else
+            local fb = T.ActiveAurasAt(f, "debuff", f.start + e.t)
+            if fb and #fb > 0 then
+                debuffTxt = "  ·  Target debuffs: " .. T.CapListText(table.concat(fb, ", "), 16, 280)
+            elseif e.debuffs == 0 then
+                debuffTxt, warnCap = "  ·  Target debuffs: Snapshot limit reached (256)", true
+            end
         end
-        T.Paint(ui.effects, "Your active effects  ·  " .. buffs .. debuffTxt, (e.effects == 0 or e.debuffs == 0) and p.warn or p.muted)
+        T.Paint(ui.effects, "Your active effects  ·  " .. buffs .. debuffTxt, warnCap and p.warn or p.muted)
         local sample = (e.ap and "AP " .. Comma(e.ap) .. "  ·  " or "") .. (e.sp and "Max spell power " .. Comma(e.sp) .. "  ·  " or "")
         T.Paint(ui.stats, sample .. "Effects and sampled stats show context, not proven damage multipliers.  ~ = estimated.", p.muted)
     end
 
     function fn.Cycle(dir)
+        if st.auras:IsShown() then return fn.ScrollAuras(dir * #st.auraRows) end
         if st.report:IsShown() and not st.log:IsShown() then return fn.ScrollReport(dir * #st.reportRows) end
         local n = T.LogCount(f)
         if n == 0 then return end
@@ -3111,6 +3730,7 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
         for i = 0, 4 do if showGrid then st.hgrids[i]:Show() else st.hgrids[i]:Hide() end end
         for i = 1, 3 do if showGrid then st.vgrids[i]:Show() else st.vgrids[i]:Hide() end end
 
+        fn.DrawAuraBands()
         f.fillUsed = 0
         local dx = PW/f.count
         if cs == 3 and (isTotal or f.series[1]) then
@@ -3391,7 +4011,7 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
             for _, b in ipairs(st.views) do b:Hide() end
             st.splitBtn:Hide(); ui.summary:Hide(); ui.counter:Hide()
             st.prevCycle:Hide(); st.nextCycle:Hide()
-            st.report:Hide(); st.log:Hide(); st.splitDiv:Hide()
+            st.report:Hide(); st.log:Hide(); st.auras:Hide(); st.auraCursor:Hide(); st.splitDiv:Hide()
             ui.headline:Hide(); st.toggle:Hide()
             if st.extra:IsShown() then fn.SetDetails(false) end
             f.report = nil
@@ -3443,16 +4063,17 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
             st.avoidBtn:Hide()
             ui.uptime:SetWidth(ci and 672 or (W-28))
         end
-        if f.section == 5 then f.section = 3 end
-        local tableMode = f.section ~= 4 and effBm == 1
-        if tableMode then
+        if not f.section or f.section < 1 or f.section > 6 then f.section = 3 end
+        local auraMode = (f.section == 5 or f.section == 6) and effBm == 1
+        local tableMode = f.section >= 1 and f.section <= 3 and effBm == 1
+        if tableMode or auraMode then
             ui.counter:Hide(); st.prevCycle:Hide(); st.nextCycle:Hide()
         else
             ui.counter:Show(); st.prevCycle:Show(); st.nextCycle:Show()
         end
         ui.headline:Show()
         T.Place(ui.headline, st.chart, 14, 554, W - 130, 22)
-        if f.exact and (split or not tableMode) then st.toggle:Show()
+        if f.exact and not auraMode and (split or not tableMode) then st.toggle:Show()
         else
             st.toggle:Hide()
             if st.extra:IsShown() then fn.SetDetails(false) end
@@ -3474,10 +4095,16 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
             st.splitBtn:Hide()
             for _, b in ipairs(st.filters) do b:Hide() end
         end
-        for i, b in ipairs(st.views) do
-            T.Place(b, st.chart, 14 + (i - 1) * 96, 356, 92, 24)
-            b:Show(); fn.Active(b, effBm == 1 and f.section == i, p, p.sheet)
+        do
+            local bx = 14
+            for i, b in ipairs(st.views) do
+                local bw = T.SECTION_WIDTHS[i]
+                T.Place(b, st.chart, bx, 356, bw, 24)
+                b:Show(); fn.Active(b, effBm == 1 and f.section == i, p, p.sheet)
+                bx = bx + bw + 4
+            end
         end
+        T.Place(st.splitBtn, st.chart, 484, 356, 50, 24)
         local parts = {}
         if f.seconds then parts[#parts+1] = fn.FmtNum(f.total/f.seconds) .. " " .. rates[f.tab] end
         if f.exact then
@@ -3492,6 +4119,7 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
         T.Paint(ui.summary, f.unrecorded and "No hit log in range" or text, p.ink)
         fn.LayoutBottom(split)
         if split then
+            st.auras:Hide(); st.auraCursor:Hide()
             st.report:Show(); st.log:Show()
             st.splitDiv:SetTexture(p.outline[1], p.outline[2], p.outline[3], .20)
             st.splitDiv:Show()
@@ -3501,13 +4129,22 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
             f.section = savedSec
             fn.PaintReport()
             T.Paint(ui.headline, f.byName and "Same-name targets merged in this recording" or "", p.muted)
+        elseif auraMode then
+            f.report = nil
+            st.splitDiv:Hide()
+            st.report:Hide(); st.log:Hide()
+            st.auras:Show()
+            T.BuildAuraRows(f, f.section == 5 and "buff" or "debuff")
+            fn.PaintAuras()
         elseif tableMode then
+            st.auras:Hide(); st.auraCursor:Hide()
             st.splitDiv:Hide()
             st.log:Hide(); st.report:Show()
             T.Breakdown(f); T.SortReport(f); fn.PaintReport()
             T.Paint(ui.headline, f.byName and "Same-name targets merged in this recording" or "", p.muted)
         else
             f.report = nil
+            st.auras:Hide(); st.auraCursor:Hide()
             st.splitDiv:Hide()
             st.report:Hide(); st.log:Show()
         end
@@ -3521,6 +4158,7 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
         local focus = resolvedFocus or T.ResolveFocus(self, rec, segment, inspecting)
         if self.part ~= focus then
             if self.cmp and self.cmp.kind == "mate" then self.cmp = nil end
+            self.pinnedAuras, self.auraOffset = nil, 0
             if self.part and focus and inspecting then
                 self.part = focus
             else
@@ -3665,6 +4303,10 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
                 b.fillColor = palette.sheet
                 fn.ButtonBorder(b, false)
             end
+            for _, b in ipairs(st.auraHeaders) do
+                b.fillColor = palette.sheet
+                fn.ButtonBorder(b, false)
+            end
             st.help.fillColor = palette.chrome
             fn.ButtonBorder(st.help, false)
             T.Paint(st.help.label, "?", palette.muted)
@@ -3710,6 +4352,7 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
                 local y = floor(i*20/pixel+.5)*pixel
                 T.Place(row, st.log, 0, y, lw, 20)
                 T.Place(st.reportRows[i], st.report, 0, y, rw, 20)
+                T.Place(st.auraRows[i], st.auras, 0, y, W - 28, 20)
             end
         end
 

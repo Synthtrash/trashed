@@ -25,9 +25,14 @@ local Catalog = {}
 local Extra = {
     CAP_INT32 = 2147483000,
     CAP_UINT32 = 4294967000,
+    MAX_SPAN_AURAS = 64,
+    MAX_SPAN_PAIRS = 128,
+    sessionStart = nil,
     raidMarks = {},
     openDebuffs = {},
     openGroupBuffs = {},
+    openBuffSpans = {},
+    openDebuffSpans = {},
     realHpLogged = {},
     destDebuffs = {},
     debuffCache = {},
@@ -133,12 +138,88 @@ function Extra.IsCapHit(raw)
 end
 
 function Extra.ResetTransient()
+    Extra.sessionStart = nil
     Extra.openDebuffs = {}
     Extra.openGroupBuffs = {}
+    Extra.openBuffSpans = {}
+    Extra.openDebuffSpans = {}
     Extra.realHpLogged = {}
     Extra.destDebuffs = {}
     Extra.debuffCache = {}
     Extra.debuffNames = nil
+end
+
+function Extra.Round2(v)
+    return max(0, floor(v * 100 + 0.5) / 100)
+end
+
+function Extra.RelT(now)
+    if type(Extra.sessionStart) ~= "number" then return nil end
+    local t = now or (GetTime and GetTime() or 0)
+    return max(0, t - Extra.sessionStart)
+end
+
+function Extra.AppendSpan(map, id, s, e, maxAuras, maxPairs)
+    if not map or id == nil or type(s) ~= "number" or type(e) ~= "number" then return end
+    if s ~= s or e ~= e or s == math.huge or e == math.huge then return end
+    maxAuras = maxAuras or Extra.MAX_SPAN_AURAS
+    maxPairs = maxPairs or Extra.MAX_SPAN_PAIRS
+    local rs = Extra.Round2(s)
+    local re = max(rs, Extra.Round2(e))
+    local arr = map[id]
+    if arr then
+        local n = #arr
+        if n >= 2 and rs <= arr[n] + 0.01 then
+            if re > arr[n] then arr[n] = re end
+        elseif n < maxPairs * 2 then
+            arr[n + 1] = rs
+            arr[n + 2] = re
+        end
+    else
+        if Extra.CountKeys(map) >= maxAuras then return end
+        map[id] = { rs, re }
+    end
+end
+
+function Extra.OpenDebuffSpan(id, dName, dest, cKey, startT)
+    if not pull or id == nil or not dest or not startT then return end
+    local open = Extra.openDebuffSpans
+    local st = open[id]
+    if not st then
+        if Extra.CountKeys(open) >= 128 then return end
+        st = { startT = startT, dests = {}, count = 0 }
+        open[id] = st
+    end
+    local cmap = st.dests[dest]
+    if not cmap then cmap = {}; st.dests[dest] = cmap end
+    if not cmap[cKey] then
+        cmap[cKey] = true
+        st.count = (st.count or 0) + 1
+    end
+    if run and dName then
+        run.debuffNames = run.debuffNames or {}
+        if not run.debuffNames[id] and Extra.CountKeys(run.debuffNames) < 512 then
+            run.debuffNames[id] = dName
+        end
+    end
+end
+
+function Extra.CloseDebuffSpan(id, dest, cKey, now)
+    local open = Extra.openDebuffSpans
+    local st = open[id]
+    local cmap = st and st.dests and st.dests[dest]
+    if not cmap or not cmap[cKey] then return end
+    cmap[cKey] = nil
+    if not next(cmap) then st.dests[dest] = nil end
+    st.count = (st.count or 1) - 1
+    if st.count <= 0 then
+        local endT = pull and Extra.RelT(now) or nil
+        if endT and pull then
+            pull.debuffSpans = pull.debuffSpans or {}
+            Extra.AppendSpan(pull.debuffSpans, id, st.startT, endT, Extra.MAX_SPAN_AURAS, Extra.MAX_SPAN_PAIRS)
+        end
+        open[id] = nil
+    end
 end
 
 function Extra.SetLastHp(guid, cur, maxHp, overflow, now)
@@ -215,10 +296,18 @@ function Extra.CloseEntry(entry, now)
 end
 
 function Extra.CloseAuras(now)
+    local endT = pull and Extra.RelT(now) or nil
     for id, st in pairs(Extra.openDebuffs) do
         Extra.CloseEntry(st.pullEntry, now)
         Extra.CloseEntry(st.runEntry, now)
         Extra.openDebuffs[id] = nil
+    end
+    for id, st in pairs(Extra.openDebuffSpans) do
+        if endT and pull then
+            pull.debuffSpans = pull.debuffSpans or {}
+            Extra.AppendSpan(pull.debuffSpans, id, st.startT, endT, Extra.MAX_SPAN_AURAS, Extra.MAX_SPAN_PAIRS)
+        end
+        Extra.openDebuffSpans[id] = nil
     end
     for dest, map in pairs(Extra.openGroupBuffs) do
         for id, st in pairs(map) do
@@ -235,6 +324,7 @@ end
 
 function Extra.CloseAurasForDest(dest, now)
     if not dest then return end
+    local endT = pull and Extra.RelT(now) or nil
     Extra.destDebuffs[dest] = nil
     Extra.debuffCache[dest] = nil
     for id, st in pairs(Extra.openDebuffs) do
@@ -247,6 +337,21 @@ function Extra.CloseAurasForDest(dest, now)
                 Extra.CloseEntry(st.pullEntry, now)
                 Extra.CloseEntry(st.runEntry, now)
                 Extra.openDebuffs[id] = nil
+            end
+        end
+    end
+    for id, st in pairs(Extra.openDebuffSpans) do
+        local cmap = st.dests and st.dests[dest]
+        if cmap then
+            local removed = Extra.CountKeys(cmap)
+            st.dests[dest] = nil
+            st.count = (st.count or removed) - removed
+            if st.count <= 0 then
+                if endT and pull then
+                    pull.debuffSpans = pull.debuffSpans or {}
+                    Extra.AppendSpan(pull.debuffSpans, id, st.startT, endT, Extra.MAX_SPAN_AURAS, Extra.MAX_SPAN_PAIRS)
+                end
+                Extra.openDebuffSpans[id] = nil
             end
         end
     end
@@ -1148,6 +1253,9 @@ function Extra.TargetDebuffs(trace, dest)
     if not dmap and UnitGUID and UnitDebuff and UnitGUID("target") == dest then
         if Extra.CountKeys(Extra.destDebuffs) < 128 then
             dmap = {}
+            local seedStart = (pull and type(Extra.sessionStart) == "number" and targets and targets[dest] ~= nil)
+                and max(0, pull.startT or 0) or nil
+            local seededIds = seedStart and {} or nil
             for idx = 1, 40 do
                 local dName, _, _, dCount, _, _, _, unitCaster, _, _, dId = UnitDebuff("target", idx)
                 if not dName then break end
@@ -1160,6 +1268,10 @@ function Extra.TargetDebuffs(trace, dest)
                         if st > entry.stacks then entry.stacks = st end
                     else
                         dmap[dId] = { name = dName, stacks = st, casters = { [cKey] = st } }
+                    end
+                    if seedStart and (not Extra.openDebuffSpans[dId] or seededIds[dId]) then
+                        seededIds[dId] = true
+                        Extra.OpenDebuffSpan(dId, dName, dest, cKey, seedStart)
                     end
                 end
             end
@@ -1264,14 +1376,148 @@ function Meter.ScanBuffs(now)
     return buffEnds, buffNames
 end
 
+function Extra.SeedBuffSpans(now, startT)
+    if not pull or type(Extra.sessionStart) ~= "number" then return end
+    local open = Extra.openBuffSpans
+    for id, exp in pairs(buffEnds) do
+        if exp and exp > now and not open[id] then
+            local isPassive = (exp == math.huge)
+            local isLong = (not isPassive) and ((exp - now) > 600)
+            open[id] = { startT = max(0, startT or 0), passive = isPassive, seeded = true, long = isLong }
+        end
+    end
+end
+
+function Extra.SyncBuffSpans(seen, now)
+    if not pull or type(Extra.sessionStart) ~= "number" then return end
+    local relT = Extra.RelT(now)
+    if not relT then return end
+    local open = Extra.openBuffSpans
+    for id, st in pairs(open) do
+        local exp = buffEnds[id]
+        if (seen and not seen[id]) or not exp or exp <= now then
+            pull.buffSpans = pull.buffSpans or {}
+            Extra.AppendSpan(pull.buffSpans, id, st.startT, relT, Extra.MAX_SPAN_AURAS, Extra.MAX_SPAN_PAIRS)
+            open[id] = nil
+        end
+    end
+    if seen then
+        for id in pairs(seen) do
+            local exp = buffEnds[id]
+            if not open[id] and exp and exp > now then
+                local isPassive = (exp == math.huge)
+                local isLong = (not isPassive) and ((exp - now) > 600)
+                open[id] = { startT = relT, passive = isPassive, seeded = false, long = isLong }
+            end
+        end
+    end
+end
+
+function Extra.CloseBuffSpans(now)
+    local open = Extra.openBuffSpans
+    if not pull or type(Extra.sessionStart) ~= "number" or not next(open) then
+        Extra.openBuffSpans = {}
+        return
+    end
+    local endT = Extra.RelT(now)
+    if not endT then
+        Extra.openBuffSpans = {}
+        return
+    end
+    local seededLong
+    for id, st in pairs(open) do
+        if not st.seeded or (not st.passive and not st.long) then
+            pull.buffSpans = pull.buffSpans or {}
+            Extra.AppendSpan(pull.buffSpans, id, st.startT, endT, Extra.MAX_SPAN_AURAS, Extra.MAX_SPAN_PAIRS)
+        elseif st.seeded and st.long then
+            seededLong = seededLong or {}
+            seededLong[#seededLong + 1] = id
+        end
+    end
+    if seededLong then
+        table.sort(seededLong, function(a, b)
+            if type(a) ~= type(b) then return type(a) == "number" end
+            return a < b
+        end)
+        for i = 1, #seededLong do
+            local id = seededLong[i]
+            local st = open[id]
+            local map = pull.buffSpans
+            if map and not map[id] and Extra.CountKeys(map) >= 48 then break end
+            if not map then map = {}; pull.buffSpans = map end
+            Extra.AppendSpan(map, id, st.startT, endT, Extra.MAX_SPAN_AURAS, Extra.MAX_SPAN_PAIRS)
+        end
+    end
+    Extra.openBuffSpans = {}
+end
+
 function Meter.EndBuffScan(seen, now)
+    local tNow = now or (GetTime and GetTime() or 0)
     if seen then
         for id in pairs(buffEnds) do
             if not seen[id] then buffEnds[id] = nil end
         end
     end
     buffStacks, effectUntil = seen, nil
-    RebuildDefSnap(now or (GetTime and GetTime() or 0))
+    if pull and type(Extra.sessionStart) == "number" then
+        Extra.SyncBuffSpans(seen, tNow)
+    end
+    RebuildDefSnap(tNow)
+end
+
+function Meter.AuraSpans(rec, segment, kind)
+    if kind ~= "buff" and kind ~= "debuff" then return nil, nil end
+    local m = rec and rec.meter
+    if not segment or not m then return nil, nil end
+    local isBuff = (kind == "buff")
+    local names = isBuff and m.buffNames or m.debuffNames
+    local saved = isBuff and segment.buffSpans or segment.debuffSpans
+    if segment ~= pull then return saved, names end
+    local open = isBuff and Extra.openBuffSpans or Extra.openDebuffSpans
+    if not open or not next(open) then return saved, names end
+    local nowRel = Extra.RelT(GetTime and GetTime() or 0)
+    if not nowRel then return saved, names end
+    local out = {}
+    if saved then
+        for id, arr in pairs(saved) do out[id] = arr end
+    end
+    local function mergeOne(id, st)
+        local orig = saved and saved[id]
+        if orig then
+            local copy = {}
+            for i = 1, #orig do copy[i] = orig[i] end
+            out[id] = copy
+        end
+        Extra.AppendSpan(out, id, st.startT, nowRel, Extra.MAX_SPAN_AURAS, Extra.MAX_SPAN_PAIRS)
+    end
+    if isBuff then
+        local seededLong
+        for id, st in pairs(open) do
+            if not st.seeded or (not st.passive and not st.long) then
+                mergeOne(id, st)
+            elseif st.seeded and st.long then
+                seededLong = seededLong or {}
+                seededLong[#seededLong + 1] = id
+            end
+        end
+        if seededLong then
+            table.sort(seededLong, function(a, b)
+                if type(a) ~= type(b) then return type(a) == "number" end
+                return a < b
+            end)
+            for i = 1, #seededLong do
+                local id = seededLong[i]
+                if not out[id] and Extra.CountKeys(out) >= 48 then break end
+                mergeOne(id, open[id])
+            end
+        end
+    else
+        for id, st in pairs(open) do
+            mergeOne(id, st)
+        end
+    end
+    if not next(out) then return nil, names end
+    return out, names
 end
 
 local function AddTimes(total, times)
@@ -1550,6 +1796,7 @@ function Meter.ClosePull(now)
     local refresh = pull
     Extra.CloseAuras(now)
     if pull then
+        Extra.CloseBuffSpans(now)
         pull.seconds = PullTime(now)
         run.seconds = run.seconds + pull.seconds
         if buffAt then
@@ -1557,6 +1804,8 @@ function Meter.ClosePull(now)
             AddTimes(run.buffs, buffTime)
         end
         pull, targets, victims, defeated, timelineTargets = nil, {}, nil, nil, nil
+    else
+        Extra.openBuffSpans = {}
     end
     entered, buffAt, buffTime, signals, signalTimes = nil, nil, nil, nil, nil
     for id in pairs(buffEnds) do buffEnds[id] = nil end
@@ -1648,6 +1897,8 @@ local function StartPull(rec, now, combatStart, sessionStart, healing, toFriendl
     run.count = run.count + 1
     pull.number = run.count
     pull.startT = (entered or now) - sessionStart
+    if type(sessionStart) == "number" then Extra.sessionStart = sessionStart end
+    Extra.SeedBuffSpans(now, max(0, pull.startT))
     run.pulls[#run.pulls + 1] = pull
     if #run.pulls > MAX_PULLS then table.remove(run.pulls, 1) end
 end
@@ -1682,6 +1933,9 @@ end
 
 -- Only outgoing damage returns personal credit to the Trial score reconciler.
 function Meter.Event(rec, now, combatStart, playerGUID, event, src, name, flags, dest, target, destFlags, id, spell, raw, excess, crit, healing, school, sessionStart, stamp, resisted, blocked, absorbed, extraId, extraName, stats, missType, extra)
+    if type(sessionStart) == "number" and (not run or rec.meter == run) then
+        Extra.sessionStart = sessionStart
+    end
     if event == "UNIT_DIED" or event == "UNIT_DESTROYED" then
         HandleUnitDeath(rec, now, dest, target, event, sessionStart)
         return
@@ -2214,6 +2468,7 @@ end
 function Meter.Aura(rec, now, subEvent, playerGUID, src, name, flags, dest, target, destFlags, id, spell, auraType, sessionStart, stacks)
     if not pull or type(id) ~= "number" or id <= 0 or not dest then return end
     if not run or (rec and run ~= rec.meter) then return end
+    if type(sessionStart) == "number" then Extra.sessionStart = sessionStart end
     local toMe = dest == playerGUID
     local toFriendly = toMe or (owners and owners[dest] ~= nil)
         or (run.sources and run.sources[dest] ~= nil)
@@ -2294,6 +2549,16 @@ function Meter.Aura(rec, now, subEvent, playerGUID, src, name, flags, dest, targ
             end
         end
         local key = Source(src, name, flags)
+        if isRemove then
+            Extra.CloseDebuffSpan(id, dest, cKey, now)
+        elseif type(Extra.sessionStart) == "number" and ((targets and targets[dest] ~= nil) or key ~= nil) then
+            local relT = Extra.RelT(now)
+            if relT then
+                local existing = dmap and dmap[id]
+                local dName = spell or (existing and existing.name) or (GetSpellInfo and GetSpellInfo(id)) or ("Spell #" .. tostring(id))
+                Extra.OpenDebuffSpan(id, dName, dest, cKey, relT)
+            end
+        end
         if not key then return end
         local st = Extra.openDebuffs[id]
         if isRemove then
