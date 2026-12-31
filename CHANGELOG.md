@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.1 (2026-12-31)
+
+Expanded class burst tracking, encounter and waystone aliases, Options version display, and new `/trashed` slash commands.
+
+### Highlights
+
+- **Expanded 3.3.5a class burst tracking & Ebonhold procs.** Added missing burst cooldown IDs across Mage, Paladin, Rogue, Warrior, Warlock, Druid, Hunter, Priest, and Death Knight (including all `Starfall` ranks, `Combustion` cast + aura, `Metamorphosis` cast + aura, and additional Ebonhold proc trigger mappings).
+- **Encounter and waystone aliases.** Added missing Classic, TBC, and WotLK multi-boss encounter aliases (`Bosses.lua`) alongside dungeon and raid waystone aliases (`Ebonhold.lua`).
+- **Options version label & slash commands.** Added the addon version next to the title in `/trashed settings` and wired `/trashed help`, `/trashed report`, and `/trashed version`.
+- **Standalone cleanup.** Removed outdated standalone FAQ notes and hardened single-copy load guards.
+
 ## 1.4.0 (2026-12-28)
 
 Details! parity views, Warcraft Logs-style Timeline Buffs and Debuffs interval bars with click-to-pin graph bands, `OverflowHealth` reconciliation, paced chat reporting, `TRASHED1:` profile sharing, and a 50-fix reliability audit.
