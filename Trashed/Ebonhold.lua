@@ -1309,7 +1309,7 @@ function Ebonhold.GetAccountPools()
         lastAccountPools = store.pools
         return lastAccountPools, true
     end
-    -- Live read fallback from ProjectEbonhold globals if populated before TrashHub loaded
+    -- Live read fallback from ProjectEbonhold globals if populated before TrashUI loaded
     local eh = _G.ProjectEbonhold
     if type(eh) == "table" then
         local bankedAsh = type(eh.totalCommittedSoulAshes) == "number" and eh.totalCommittedSoulAshes or nil
@@ -1703,6 +1703,7 @@ local INSTANCE_LEVELS_BY_MAP = {
     [649] = { 80, 80 }, -- Trial of the Crusader
     [631] = { 80, 80 }, -- Icecrown Citadel
     [724] = { 80, 80 }, -- The Ruby Sanctum
+    [749] = { 78, 80 }, -- Sunken Sanctum
 }
 
 local INSTANCE_LEVELS_BY_NAME = {
@@ -1815,6 +1816,7 @@ local INSTANCE_LEVELS_BY_NAME = {
     ["icecrown citadel"] = { 80, 80 },
     ["the ruby sanctum"] = { 80, 80 },
     ["ruby sanctum"] = { 80, 80 },
+    ["sunken sanctum"] = { 78, 80 },
 }
 
 local function ExtractLevelBounds(obj, fallbackRange)
@@ -2138,6 +2140,16 @@ local WAYSTONE_ALIASES = {
     ["zulfarrak"] = { "zul'farrak" },
     ["tempest keep"] = { "the eye" },
     ["the eye"] = { "tempest keep" },
+    ["deadmines"] = { "the deadmines", "westfall" },
+    ["scarlet monastery"] = { "scarlet monastery graveyard", "scarlet monastery library", "scarlet monastery armory", "scarlet monastery cathedral" },
+    ["dire maul"] = { "dire maul east", "dire maul west", "dire maul north" },
+    ["stratholme"] = { "stratholme live", "stratholme undead", "stratholme service entrance" },
+    ["obsidian sanctum"] = { "the obsidian sanctum" },
+    ["eye of eternity"] = { "the eye of eternity" },
+    ["trial of the crusader"] = { "crusaders' coliseum" },
+    ["trial of the champion"] = { "argent tournament" },
+    ["icecrown citadel"] = { "icecrown" },
+    ["ruby sanctum"] = { "the ruby sanctum" },
 }
 
 local function StripLeadingThe(s)
@@ -2200,7 +2212,7 @@ end
 function Ebonhold.TravelToWaystone(waystoneId)
     if InCombatLockdown and InCombatLockdown() then
         if DEFAULT_CHAT_FRAME then
-            DEFAULT_CHAT_FRAME:AddMessage((ns.standalone and "|cff73c7ffTrashed:|r " or "|cff73c7ffTrashHub:|r ") .. "Cannot travel via Waystone in combat.")
+            DEFAULT_CHAT_FRAME:AddMessage((ns.standalone and "|cff73c7ffTrashed:|r " or ("|cff73c7ff" .. (ns.hostName or "TrashUI") .. ":|r ")) .. "Cannot travel via Waystone in combat.")
         end
         return false, "combat"
     end
@@ -2222,7 +2234,7 @@ function Ebonhold.TravelToWaystone(waystoneId)
         end
     end
     if DEFAULT_CHAT_FRAME then
-        DEFAULT_CHAT_FRAME:AddMessage((ns.standalone and "|cff73c7ffTrashed:|r " or "|cff73c7ffTrashHub:|r ") .. "Waystone travel service is unavailable.")
+        DEFAULT_CHAT_FRAME:AddMessage((ns.standalone and "|cff73c7ffTrashed:|r " or ("|cff73c7ff" .. (ns.hostName or "TrashUI") .. ":|r ")) .. "Waystone travel service is unavailable.")
     end
     return false, "unavailable"
 end

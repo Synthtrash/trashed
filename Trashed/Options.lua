@@ -1014,7 +1014,7 @@ function ns.RefreshTrashedOptions()
     if frame.draftPick and not previewing then CloseColor() end
     local page, group = frame.pages[active], groups[active]
     frame.status:SetText(previewing and "Preview  /  sample bars"
-        or not ns.db.ebonhold and (ns.standalone and "Enable Trashed meter" or "Enable Ebonhold in TrashHub")
+        or not ns.db.ebonhold and (ns.standalone and "Enable Trashed meter" or ("Enable Ebonhold in " .. (ns.hostName or "TrashUI")))
         or not cfg.meterEnabled and "Recording off" or not cfg.meterVisible and "Meter hidden" or "/trashed settings")
     frame.nav[1]:EnableMouse(not previewing)
     frame.nav[1]:SetAlpha(previewing and .45 or 1)
@@ -1258,6 +1258,8 @@ local function Create()
     header:SetScript("OnDragStop", function() frame:StopMovingOrSizing() end)
     local title = Text(header, "Trashed! Combat Analysis", 15, "accent", true)
     title:SetPoint("LEFT", header, "LEFT", 14, 0)
+    local ver = Text(header, "v" .. tostring(ns.version or "1.4.0"), 10, "muted")
+    ver:SetPoint("LEFT", title, "RIGHT", 8, -1)
     local close = Button(header, "×", 25, function() frame:Hide() end)
     close:SetPoint("RIGHT", header, "RIGHT", -10, 0)
     frame.status = Text(header, "", 10, "muted")

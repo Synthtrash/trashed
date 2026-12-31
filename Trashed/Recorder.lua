@@ -88,13 +88,38 @@ local config, active, lastSnap = nil, false, nil
         [20572] = "Blood Fury",
         [33697] = "Blood Fury",
         [33702] = "Blood Fury",
+        [12472] = "Icy Veins",
+        [12042] = "Arcane Power",
+        [11129] = "Combustion",
+        [28682] = "Combustion",
+        [31884] = "Avenging Wrath",
+        [13750] = "Adrenaline Rush",
+        [51713] = "Shadow Dance",
+        [12292] = "Death Wish",
+        [1719]  = "Recklessness",
+        [47241] = "Metamorphosis",
+        [59672] = "Metamorphosis",
+        [50334] = "Berserk",
+        [48505] = "Starfall",
+        [53199] = "Starfall",
+        [53200] = "Starfall",
+        [53201] = "Starfall",
+        [3045]  = "Rapid Fire",
+        [19574] = "Bestial Wrath",
+        [10060] = "Power Infusion",
+        [49016] = "Hysteria",
+        [51271] = "Unbreakable Armor",
+        [1061908] = "Echoed Fury",
     }
     local BURST_NAMES = {
         ["heroism"] = true, ["bloodlust"] = true, ["shamanistic rage"] = true,
         ["berserking"] = true, ["blood fury"] = true, ["hyperspeed acceleration"] = true,
         ["elemental mastery"] = true, ["icy veins"] = true, ["arcane power"] = true,
-        ["avenging wrath"] = true, ["adrenaline rush"] = true, ["death wish"] = true,
-        ["recklessness"] = true, ["metamorphosis"] = true, ["berserk"] = true,
+        ["combustion"] = true, ["avenging wrath"] = true, ["adrenaline rush"] = true,
+        ["shadow dance"] = true, ["death wish"] = true, ["recklessness"] = true,
+        ["metamorphosis"] = true, ["berserk"] = true, ["starfall"] = true,
+        ["rapid fire"] = true, ["bestial wrath"] = true, ["power infusion"] = true,
+        ["hysteria"] = true, ["unbreakable armor"] = true, ["echoed fury"] = true,
     }
 
     function AutoCombatLog.SetConfig(settings, isEnabled)
@@ -225,7 +250,14 @@ local config, active, lastSnap = nil, false, nil
         if historyKey or not ns.db then return end
         historyKey = ns.GetCharIdentity()
         if not historyKey then return end
-        local combatDB = ns.standalone and TrashedCombatDB or TrashHubCombatDB
+        local combatDB
+        if ns.standalone then
+            combatDB = TrashedCombatDB
+        elseif addonName == "TrashHub" then
+            combatDB = TrashHubCombatDB
+        else
+            combatDB = (type(TrashUICombatDB) == "table" and TrashUICombatDB[historyKey] ~= nil) and TrashUICombatDB or TrashHubCombatDB
+        end
         local st = type(combatDB) == "table" and combatDB[historyKey]
             or ns.GetCharStore("combatLogSessions")
         if type(st) ~= "table" or type(st.sessions) ~= "table" then return end
@@ -601,9 +633,12 @@ local config, active, lastSnap = nil, false, nil
         if ns.standalone then
             if type(TrashedCombatDB) ~= "table" then TrashedCombatDB = {} end
             combatDB = TrashedCombatDB
-        else
+        elseif addonName == "TrashHub" then
             if type(TrashHubCombatDB) ~= "table" then TrashHubCombatDB = {} end
             combatDB = TrashHubCombatDB
+        else
+            if type(TrashUICombatDB) ~= "table" then TrashUICombatDB = {} end
+            combatDB = TrashUICombatDB
         end
         local entry = { sessions = savedSessions, lastId = sessionCounter, oversizedId = oversizedId }
         if next(usedBuilds) ~= nil then entry.builds = usedBuilds end
@@ -623,7 +658,7 @@ local config, active, lastSnap = nil, false, nil
     local function EnsureLogScanTip()
         if scanTip then return scanTip end
         if type(CreateFrame) ~= "function" then return nil end
-        local ok, tip = pcall(CreateFrame, "GameTooltip", (addonName or "TrashHub") .. "CombatLogScanTip", nil, "GameTooltipTemplate")
+        local ok, tip = pcall(CreateFrame, "GameTooltip", (addonName or "TrashUI") .. "CombatLogScanTip", nil, "GameTooltipTemplate")
         if ok and tip then
             if tip.SetOwner and WorldFrame then pcall(tip.SetOwner, tip, WorldFrame, "ANCHOR_NONE") end
             scanTip = tip
@@ -652,7 +687,7 @@ local config, active, lastSnap = nil, false, nil
         local n = (tip.NumLines and tip:NumLines()) or 0
         local timedFallback, greenFallback = nil, nil
         for i = 2, n do
-            local fs = _G[(addonName or "TrashHub") .. "CombatLogScanTipTextLeft" .. i]
+            local fs = _G[(addonName or "TrashUI") .. "CombatLogScanTipTextLeft" .. i]
             local txt = fs and fs.GetText and fs:GetText()
             if type(txt) == "string" and txt ~= "" then
                 -- 1) Explicit match against known Shaman imbues / poisons / stones / oils (works with or without duration!)
@@ -3279,7 +3314,7 @@ local config, active, lastSnap = nil, false, nil
         if ns.standalone then return end
         if config and config.autoLogAnnounce == false then return end
         if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
-            DEFAULT_CHAT_FRAME:AddMessage("|cff73c7ffTrashHub:|r " .. msg)
+            DEFAULT_CHAT_FRAME:AddMessage("|cff73c7ff" .. (ns.hostName or "TrashUI") .. ":|r " .. msg)
         end
     end
 
@@ -4506,7 +4541,8 @@ local config, active, lastSnap = nil, false, nil
     end
 
     if not ns.standalone then
-    SLASH_TRASHHUBLOG1 = "/thlog"
+    SLASH_TRASHUILOG1 = "/thlog"
+    SLASH_TRASHUILOG2 = "/tuilog"
     local function ManualLogging(on)
         CancelDeferredLogStop()
         LoggingCombat(on)
@@ -4523,7 +4559,7 @@ local config, active, lastSnap = nil, false, nil
         end
     end
 
-    SlashCmdList.TRASHHUBLOG = function(msg)
+    SlashCmdList.TRASHUILOG = function(msg)
         local raw = type(msg) == "string" and msg:gsub("^%s+", ""):gsub("%s+$", "") or ""
         local low = raw:lower()
         if low:match("^note%s+last%s+") then

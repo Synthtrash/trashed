@@ -1,12 +1,18 @@
 local addonName, ns = ...
-ns.standalone = addonName ~= "TrashHub"
+ns.addonName = addonName
+ns.standalone = addonName ~= "TrashUI" and addonName ~= "TrashHub"
+ns.hostName = not ns.standalone and addonName or nil
+local tocVer = GetAddOnMetadata and (GetAddOnMetadata(addonName, "Version") or GetAddOnMetadata("Trashed", "Version"))
+ns.version = (type(tocVer) == "string" and tocVer ~= "") and tocVer or "1.4.0"
 local buildOk = select(4, GetBuildInfo()) == 30300
-local hostActive = ns.standalone and (_G.TrashHubTrashedLoaded or (_G.SlashCmdList and _G.SlashCmdList.TRASHED))
--- The standalone TOC loads after TrashHub. Only one copy can own the combat stream.
+local hostActive = _G.TrashUITrashedLoaded or _G.TrashHubTrashedLoaded or (_G.SlashCmdList and _G.SlashCmdList.TRASHED)
+-- The standalone TOC loads after TrashUI/TrashHub. Only one copy can own the combat stream.
 ns.active = buildOk and not hostActive
 if not ns.active then
     if hostActive then
-        local msg = "Trashed: embedded TrashHub copy is active; standalone Trashed yielded."
+        local activeHost = _G.TrashUITrashedLoaded and "TrashUI"
+            or (_G.TrashHubTrashedLoaded and "TrashHub" or "another Trashed copy")
+        local msg = "Trashed: " .. activeHost .. " is already active; this copy yielded."
         if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
             DEFAULT_CHAT_FRAME:AddMessage(msg)
         elseif CreateFrame then
@@ -23,7 +29,11 @@ if not ns.active then
     return
 end
 if not ns.standalone then
-    _G["TrashHubTrashedLoaded"] = true
+    if addonName == "TrashHub" then
+        _G["TrashHubTrashedLoaded"] = true
+    else
+        _G["TrashUITrashedLoaded"] = true
+    end
 end
 
 local root = "Interface\\AddOns\\" .. addonName .. "\\"

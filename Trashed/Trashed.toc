@@ -2,7 +2,7 @@
 ## Title: Trashed! Combat Analysis
 ## Notes: Trashed! Combat Analysis - live damage, healing, absorbs, active-time DPS, raid taken & death recaps, multi-window meters, and interactive combat timelines for WoW 3.3.5a. Type /trashed settings to customize.
 ## Version: 1.4.0
-## OptionalDeps: ProjectEbonhold, TrashHub, LibSharedMedia-3.0
+## OptionalDeps: ProjectEbonhold, TrashUI, TrashHub, LibSharedMedia-3.0
 ## SavedVariables: TrashedDB
 ## SavedVariablesPerCharacter: TrashedCombatDB
 

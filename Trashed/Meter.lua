@@ -398,15 +398,16 @@ end
 -- Damage children whose IDs differ from the learned spell. Never classify a stock spell by
 -- name alone (e.g. Mage Fire Blast vs 155100), or infer the trigger of a native follow-up.
 local children = {
+    [101925] = "Echo",
     [153100] = "Affix", [154100] = "Affix", [154101] = "Affix", [154400] = "Affix",
     [154800] = "Affix", [155000] = "Affix", [155100] = "Affix", [155200] = "Affix", [155400] = "Affix",
     [200015] = "Echo", [200043] = "Echo", [200233] = "Echo", [200235] = "Echo",
     [200600] = "Echo", [200608] = "Echo", [200610] = "Echo", [200611] = "Echo", [200612] = "Echo",
     [200643] = "Echo", [200664] = "Echo", [200757] = "Echo", [200847] = "Echo", [200848] = "Echo",
     [200854] = "Echo", [200868] = "Echo",
-    [201435] = "Echo", [201436] = "Echo", [201443] = "Echo", [201449] = "Echo", [201761] = "Echo",
-    [1000041] = "Echo", [1003013] = "Echo", [1003017] = "Echo", [1003028] = "Echo", [1003029] = "Echo", [1003089] = "Echo",
-    [1060055] = "Echo", [1063005] = "Echo", [1063017] = "Echo", [1063023] = "Echo", [1063028] = "Echo",
+    [201420] = "Echo", [201435] = "Echo", [201436] = "Echo", [201443] = "Echo", [201449] = "Echo", [201761] = "Echo",
+    [1000041] = "Echo", [1000820] = "Echo", [1003013] = "Echo", [1003017] = "Echo", [1003028] = "Echo", [1003029] = "Echo", [1003089] = "Echo",
+    [1060055] = "Echo", [1061801] = "Echo", [1063005] = "Echo", [1063017] = "Echo", [1063023] = "Echo", [1063028] = "Echo",
     [1063056] = "Echo", [1063079] = "Echo", [1063085] = "Echo", [1063087] = "Echo", [1063088] = "Echo",
     [104891] = "Native", -- Earthen Cleave
 }
@@ -416,14 +417,15 @@ local children = {
 local triggers = {
     [10444] = "Flametongue Weapon", [25504] = "Windfury Weapon", [92006] = "Lava Lash",
     [100582] = "Killing blow", [100902] = "Enduring Vitality", [100942] = "Second Wind",
-    [101438] = "Momentum stacks", [103649] = "Overpowering Force", [111339] = "Killing blow",
+    [101438] = "Momentum stacks", [101925] = "Searing Brand", [103649] = "Overpowering Force", [111339] = "Killing blow",
     [156700] = "Vampirism", [200600] = "Drillmaster's Rebuke",
     [200608] = "Edict of the Four", [200610] = "Edict of the Four",
     [200611] = "Edict of the Four", [200612] = "Edict of the Four",
     [200643] = "Crypt Lord's Swarm", [200847] = "Constellations", [200848] = "Falling Stars",
-    [201435] = "Unstable Infusion", [1003017] = "Enrage", [1003028] = "Heroic Strike",
+    [201420] = "Shattered Resonance", [201435] = "Unstable Infusion", [1000820] = "Soul Rift",
+    [1003017] = "Enrage", [1003028] = "Heroic Strike",
     [1003029] = "Cleave", [1003089] = "Bloodrage", [1060055] = "Flame Shock",
-    [1063005] = "Maelstrom Weapon", [1063023] = "Stormstrike", [1063056] = "Spirit Wolves",
+    [1061801] = "Tidal Surge", [1063005] = "Maelstrom Weapon", [1063023] = "Stormstrike", [1063056] = "Spirit Wolves",
     [1063079] = "Windfury Attack", [1063085] = "Flametongue Attack",
     [1063087] = "Rolling Thunder", [1063088] = "Rolling Thunder",
 }

@@ -147,7 +147,7 @@ end
 
 local function EnsureScanTip()
     if S.scanTip ~= nil then return S.scanTip or nil end
-    local name = (ns.standalone and "Trashed" or "TrashHubTrashed") .. "SpellScanTip"
+    local name = (ns.standalone and "Trashed" or ((ns.hostName or "TrashUI") .. "Trashed")) .. "SpellScanTip"
     local tip = CreateFrame("GameTooltip", name, UIParent, "GameTooltipTemplate")
     if tip and tip.SetOwner and tip.ClearLines and tip.NumLines then
         S.scanTip, S.scanTipName = tip, name
@@ -561,7 +561,8 @@ end
 function U.SaveSettings()
     if ns.SaveActiveProfile then ns.SaveActiveProfile() end
     ns.RefreshTrashedOptions()
-    if ns.RefreshOptions and _G.TrashHubOptions and _G.TrashHubOptions:IsShown() then ns.RefreshOptions(true) end
+    local opts = _G.TrashUIOptions or _G.TrashHubOptions
+    if ns.RefreshOptions and opts and opts:IsShown() then ns.RefreshOptions(true) end
 end
 
 function U.IsLocked(w, cfg)
@@ -4341,11 +4342,20 @@ end
 SLASH_TRASHED1 = "/trashed"
 SlashCmdList.TRASHED = function(msg)
     local cmd = (msg or ""):lower():match("^%s*(%S*)")
+    if cmd == "help" or cmd == "?" then
+        DEFAULT_CHAT_FRAME:AddMessage("|cff73c7ffTrashed!|r commands: /trashed [show|hide|reset|settings|report|win2|lock|lock2|clickthrough|world|raw|pets|solo|compact|active|timeline|bosses|pulls|runs|deaths|records|bossdiff|live|version|help]")
+        return
+    end
+    if cmd == "version" or cmd == "ver" then
+        DEFAULT_CHAT_FRAME:AddMessage("|cff73c7ffTrashed!|r v" .. tostring(ns.version or "1.4.0"))
+        return
+    end
     if cmd == "settings" then U.OpenSettings(); return end
     if S.preview then ns.TrashedProfiles.Finish(false) end
     if not ns.db or not S.cfg then return end
     if not ns.db.ebonhold then
-        DEFAULT_CHAT_FRAME:AddMessage(ns.standalone and "Trashed: enable meter first." or "Trashed: enable Ebonhold in /trashhub first.")
+        local hostSlash = "/" .. (ns.hostName or "TrashUI"):lower()
+        DEFAULT_CHAT_FRAME:AddMessage(ns.standalone and "Trashed: enable meter first." or ("Trashed: enable Ebonhold in " .. hostSlash .. " first."))
         return
     end
     local cfg, w1 = S.cfg, S.win1
@@ -4396,7 +4406,9 @@ SlashCmdList.TRASHED = function(msg)
     elseif cmd == "bosses" then W.Navigate(w1, "Bosses")
     elseif cmd == "pulls" then W.Navigate(w1, "Pulls")
     elseif cmd == "runs" then W.Navigate(w1, "Runs")
-    elseif cmd == "live" then W.Navigate(w1, "Live") end
+    elseif cmd == "live" then W.Navigate(w1, "Live")
+    elseif cmd == "report" then if w1 and W.OpenReportModal then W.OpenReportModal(w1) end
+    end
 end
 
 _G["BINDING_HEADER_TRASHED"] = "Trashed! Combat Analysis"
