@@ -138,10 +138,20 @@ local BOSS_ENCOUNTER_ALIASES = {
     ["lord aurius rivendare"] = { any = { "baron rivendare", "lord aurius rivendare" } },
     ["the bug family"] = { all = { "lord kri", "princess yauj", "vem" } },
     ["silithid royalty"] = { all = { "lord kri", "princess yauj", "vem" } },
+    ["bug trio"] = { all = { "lord kri", "princess yauj", "vem" } },
+    ["mograine and whitemane"] = { all = { "scarlet commander mograine", "high inquisitor whitemane" } },
     ["twin emperors"] = { any = { "emperor vek'lor", "emperor vek'nilash" } },
     ["the twin emperors"] = { any = { "emperor vek'lor", "emperor vek'nilash" } },
     ["opera event"] = { any = { "the big bad wolf", "julianne", "romulo", "the crone" } },
     ["opera hall"] = { any = { "the big bad wolf", "julianne", "romulo", "the crone" } },
+    ["high king maulgar"] = {
+        any = { "high king maulgar" },
+        members = { "high king maulgar", "blindeye the seer", "kiggler the crazed", "krosh firehand", "olm the summoner" },
+    },
+    ["shade of akama"] = {
+        any = { "shade of akama" },
+        members = { "shade of akama", "ashtongue channeler" },
+    },
     ["reliquary of souls"] = {
         any = { "essence of anger" },
         members = { "essence of suffering", "essence of desire", "essence of anger" },
@@ -155,6 +165,15 @@ local BOSS_ENCOUNTER_ALIASES = {
     ["four horsemen"] = { all = { "thane korth'azz", "lady blaumeux", "sir zeliek", "baron rivendare" } },
     ["assembly of iron"] = { all = { "steelbreaker", "runemaster molgeim", "stormcaller brundir" } },
     ["the iron council"] = { all = { "steelbreaker", "runemaster molgeim", "stormcaller brundir" } },
+    ["iron council"] = { all = { "steelbreaker", "runemaster molgeim", "stormcaller brundir" } },
+    ["freya"] = {
+        any = { "freya" },
+        members = { "freya", "elder brightleaf", "elder ironbranch", "elder stonebark" },
+    },
+    ["yogg-saron"] = {
+        any = { "yogg-saron" },
+        members = { "sara", "brain of yogg-saron", "yogg-saron" },
+    },
     ["beasts of northrend"] = {
         any = { "icehowl" },
         members = { "gormok the impaler", "acidmaw", "dreadscale", "icehowl" },
@@ -165,6 +184,7 @@ local BOSS_ENCOUNTER_ALIASES = {
     },
     ["twin val'kyr"] = { any = { "fjola lightbane", "eydis darkbane" } },
     ["the twin val'kyr"] = { any = { "fjola lightbane", "eydis darkbane" } },
+    ["twin valkyr"] = { any = { "fjola lightbane", "eydis darkbane" } },
     ["blood prince council"] = { any = { "prince valanar", "prince keleseth", "prince taldaram" } },
     ["blood council"] = { any = { "prince valanar", "prince keleseth", "prince taldaram" } },
 }

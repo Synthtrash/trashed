@@ -1,7 +1,7 @@
 # Trashed! Hard Limitations, Engineering Invariants & Audit Postmortem
 
 Last updated: 2026-12-28
-Applies to: `wow-addons/TrashHub/Trashed/` (and standalone `Synthtrash/Trashed` releases).
+Applies to: `wow-addons/TrashUI/Trashed/` (and standalone `Synthtrash/Trashed` releases).
 
 Read this document before changing any combat math, CLEU parsing, SavedVariables persistence, Timeline rendering, or 3.3.5a UI code in `Trashed!`. Every rule here came from either a real WoW 3.3.5a (build 12340) crash/limit, a real Project Ebonhold live raid/Trial failure, or the 2026-12-28 5-auditor Helium + Neon forensic audit.
 
@@ -55,7 +55,7 @@ Read this document before changing any combat math, CLEU parsing, SavedVariables
   7. Trim oldest `pulls`
   8. Wipe `meter` only if even the bare summary cannot fit
 - **Per-spell timeline bin math (`a.sp` + `a.spO`).** Never store raw damage conditionally only when `raw ~= effective` (it loses full hits and 100% overkill hits). Store effective in `a.sp[id]` and additive overkill/overheal delta (`raw - effective`) in `a.spO[id]` so `Compact()` merges both linearly and Raw mode is exact (`eff + delta`).
-- **Standalone folder names & non-Ebonhold servers.** Detect standalone via `addonName ~= "TrashHub"` (handles renamed folders like `Trashed-main`). Gate all Ebonhold-only aura scans, spellbook scans, and `IsSpellKnown` checks in `ReadSnapshot` on `type(_G.ProjectEbonhold) == "table"` (`ExtractionService` and `AAM0x9` are already O(1)-gated by their own global/prefix and shared with `TrashHub` modules).
+- **Standalone folder names & non-Ebonhold servers.** Detect standalone via `addonName ~= "TrashUI" and addonName ~= "TrashHub"` (handles renamed folders like `Trashed-main`). Gate all Ebonhold-only aura scans, spellbook scans, and `IsSpellKnown` checks in `ReadSnapshot` on `type(_G.ProjectEbonhold) == "table"` (`ExtractionService` and `AAM0x9` are already O(1)-gated by their own global/prefix and shared with `TrashUI` modules).
 
 ---
 

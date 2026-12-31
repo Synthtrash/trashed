@@ -25,7 +25,3 @@ In WoW 3.3.5a, proc buff sub-spells like Black Magic, Anticipation, Archmage's M
 ## How does the second window (`+2`) work?
 
 Click `+2` in the header or run `/trashed win2` to open a second meter window. It defaults to Healing and can be switched independently to Damage, Healing, Taken, Deaths, Utility, or Procs. Window 2 starts unlocked and has its own lock button (`Lock` or `/trashed lock2`), separate from Window 1.
-
-## Can I run standalone Trashed and TrashHub together?
-
-TrashHub already includes the exact same Trashed! Combat Analysis module. If both addons are enabled at the same time, standalone Trashed! detects TrashHub and yields at load time so nothing double-tracks.
