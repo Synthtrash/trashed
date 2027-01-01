@@ -26,6 +26,7 @@ ANIM_GROUP_RE = re.compile(r"\bCreateAnimationGroup\b")
 TERNARY_TRAP_RE = re.compile(r"\band\s+(?:nil|false)\s+or\b")
 
 ALLOWED_GLOBALS = frozenset({
+    "TrashedAPI",
     "TrashedDB",
     "TrashedCombatDB",
     "TrashUICombatDB",

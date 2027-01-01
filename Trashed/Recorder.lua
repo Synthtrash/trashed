@@ -4071,6 +4071,9 @@ local config, active, lastSnap = nil, false, nil
         activeLogSession = nil
         runtime = nil
         ns.Trashed.Refresh()
+        if rec and rec.finalized and ns.OnApiSessionEnded then
+            ns.OnApiSessionEnded(rec)
+        end
         if stopLog == "deferred" and autoLogOwned and type(LoggingCombat) == "function" and LoggingCombat() then
             deferredLogStopAt = LogNowClock() + LOG_FLUSH_GRACE_SEC
             deferredLogStopReason = reason
@@ -4523,6 +4526,7 @@ local config, active, lastSnap = nil, false, nil
         previousBuildSessionId = activeLogSession and activeLogSession.id
         pendingNotes = {}
         ns.Trashed.Refresh(true)
+        if ns.OnApiReset then ns.OnApiReset("sessions") end
         return true
     end
 

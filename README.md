@@ -71,6 +71,10 @@ Trashed! does no idle `OnUpdate` polling when you are out of combat. Palettes, s
 | `/trashed raw`                                              | Toggle raw output (include overkill and overheal)                                               |
 | `/trashed damage` / `healing` / `taken` / `buffs` / `procs` | Jump straight to a metric view (`received`, `targets`, `survival`, `utility`, `type` also work) |
 
+## Addon API
+
+External addons can consume combat summaries, Echo/Affix breakdowns, and `OverflowHealth` reconciliation via `_G.TrashedAPI` without any hard dependency. See [docs/API.md](docs/API.md) for the v1 schema and integration examples.
+
 ## FAQ
 
 See [docs/FAQ.md](docs/FAQ.md) for common questions, including why Ebonhold proc tooltips populate after your first pull and how wall-clock clear PBs work.

@@ -27,6 +27,9 @@ jobs:
       - name: Verify manifest, Lua 5.1 limits, and global leaks
         run: python3 scripts/build.py check
 
+      - name: Run TrashedAPI LuaJIT tests
+        run: luajit tests/api_test.lua
+
       - name: Test release packaging (without publishing)
         env:
           OUT_DIR: ${{ runner.temp }}/dist
