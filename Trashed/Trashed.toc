@@ -16,4 +16,5 @@ Timeline.lua
 UI.lua
 Profiles.lua
 Options.lua
+API.lua
 Standalone.lua

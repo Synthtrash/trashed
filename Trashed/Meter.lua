@@ -464,6 +464,14 @@ local function Origin(id, name)
     return "Other"
 end
 
+function Meter.ClassifyOrigin(id, name)
+    return Origin(id, name)
+end
+
+function Meter.ActivePull()
+    return pull, run
+end
+
 function Extra.EnsureSpell(spells, id, spellName)
     if not spells then return nil end
     local s = spells[id]
@@ -1820,7 +1828,10 @@ function Meter.ClosePull(now)
         local last = ring.buf[ring.newest]
         if not last or last.t < now - 10 then recentByKey[k] = nil end
     end
-    if refresh then Meter.Refresh() end
+    if refresh then
+        Meter.Refresh()
+        if ns.OnApiPullEnded then ns.OnApiPullEnded(refresh, run) end
+    end
 end
 
 function Meter.Detach(now)
@@ -1913,7 +1924,14 @@ local function ResolvePart(rec, dest, target, destFlags, t)
     local encounter = dummy and (target or "Training Dummy")
         or BossName(rec, target, dest)
         or (trial and ((rec.trial == 1 and "Trial of the Champion") or (rec.trial == 3 and "Trial of the Crusader") or target or "Trial"))
-    if encounter then part = Engage(encounter, dest, t, dummy or trial) end
+    if encounter then
+        part = Engage(encounter, dest, t, dummy or trial)
+        if dummy then
+            pull.isDummy = true
+        elseif not trial then
+            pull.isBoss = true
+        end
+    end
     if not part then
         part = pull.parts[""] or TargetGroup("")
         pull.parts[""] = part
@@ -2640,5 +2658,6 @@ function Meter.ResetLive(now)
     Extra.lastKnownHp = {}
     if run and run.trace then Extra.RebuildDebuffNames(run.trace) end
     Extra.liveResetAt = now
+    if ns.OnApiReset then ns.OnApiReset("live") end
     if Meter.Dirty then Meter.Dirty() end
 end
