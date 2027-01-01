@@ -159,12 +159,18 @@ local function ScanPlayerAuras(now)
 end
 
 local function FindSpellByPattern(pattern)
+    if type(pattern) ~= "string" or pattern == "" then return nil end
+    local fold = ns.Locale and ns.Locale.Fold or nil
+    local want = fold and fold(pattern) or pattern:lower()
     if GetSpellName then
         for i = 1, 240 do
             local name = GetSpellName(i, "spell")
             if not name then break end
-            if type(name) == "string" and name:lower():find(pattern, 1, true) then
-                return name
+            if type(name) == "string" then
+                local hay = fold and fold(name) or name:lower()
+                if hay:find(want, 1, true) then
+                    return name
+                end
             end
         end
     end
@@ -172,7 +178,12 @@ local function FindSpellByPattern(pattern)
 end
 
 local function ReadEmergencyExitState(now)
-    local spellName = FindSpellByPattern("emergency exit")
+    local patterns = (ns.Locale and ns.Locale.EmergencyExitPatterns and ns.Locale.EmergencyExitPatterns()) or { "emergency exit" }
+    local spellName
+    for i = 1, #patterns do
+        spellName = FindSpellByPattern(patterns[i])
+        if spellName then break end
+    end
     if not spellName then
         return false, false, nil, nil
     end
@@ -1620,6 +1631,9 @@ end
 -- Waystone lookup & user-clicked travel helpers ------------------------------
 local function NormalizeWSName(s)
     if type(s) ~= "string" then return "" end
+    if ns.Locale and ns.Locale.Fold then
+        return ns.Locale.Fold(s)
+    end
     return s:lower():gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
 end
 
@@ -1867,16 +1881,33 @@ local function ExtractLevelBounds(obj, fallbackRange)
 end
 
 local function LookupFallbackRange(nameNorm, mapId)
+    local nm = type(nameNorm) == "string" and nameNorm or ""
+    if type(mapId) ~= "number" and nm ~= "" and ns.Locale and ns.Locale.ResolveMapId then
+        mapId = ns.Locale.ResolveMapId(nm)
+    end
     if type(mapId) == "number" and INSTANCE_LEVELS_BY_MAP[mapId] then
         return INSTANCE_LEVELS_BY_MAP[mapId]
     end
-    if nameNorm ~= "" then
-        if INSTANCE_LEVELS_BY_NAME[nameNorm] then
-            return INSTANCE_LEVELS_BY_NAME[nameNorm]
+    if nm ~= "" then
+        if INSTANCE_LEVELS_BY_NAME[nm] then
+            return INSTANCE_LEVELS_BY_NAME[nm]
         end
-        local stripped = nameNorm:gsub("^the ", "")
-        if INSTANCE_LEVELS_BY_NAME[stripped] then
+        local stripped = (ns.Locale and ns.Locale.StripArticle and ns.Locale.StripArticle(nm)) or nm:gsub("^the ", "")
+        if stripped ~= "" and INSTANCE_LEVELS_BY_NAME[stripped] then
             return INSTANCE_LEVELS_BY_NAME[stripped]
+        end
+    end
+    if type(mapId) == "number" and ns.Locale and ns.Locale.MapCanonicalName then
+        local canon = ns.Locale.MapCanonicalName(mapId)
+        if type(canon) == "string" and canon ~= "" then
+            local cNorm = NormalizeWSName(canon)
+            if INSTANCE_LEVELS_BY_NAME[cNorm] then
+                return INSTANCE_LEVELS_BY_NAME[cNorm]
+            end
+            local cStripped = (ns.Locale.StripArticle and ns.Locale.StripArticle(cNorm)) or cNorm:gsub("^the ", "")
+            if cStripped ~= "" and INSTANCE_LEVELS_BY_NAME[cStripped] then
+                return INSTANCE_LEVELS_BY_NAME[cStripped]
+            end
         end
     end
     return nil
@@ -2153,15 +2184,28 @@ local WAYSTONE_ALIASES = {
 }
 
 local function StripLeadingThe(s)
+    if ns.Locale and ns.Locale.StripArticle then
+        return ns.Locale.StripArticle(s)
+    end
     return (s:gsub("^the ", ""))
 end
 
 function Ebonhold.FindWaystone(zoneName, mapId, preferDungeon, waystoneIdHint)
     local want = NormalizeWSName(zoneName)
     local wantStripped = StripLeadingThe(want)
+    if type(mapId) ~= "number" and want ~= "" and ns.Locale and ns.Locale.ResolveMapId then
+        mapId = ns.Locale.ResolveMapId(want)
+    end
     if want == "" and type(mapId) ~= "number" and type(waystoneIdHint) ~= "number" then return nil end
     local all = Ebonhold.GetWaystones()
     local aliases = WAYSTONE_ALIASES[want] or WAYSTONE_ALIASES[wantStripped]
+    if not aliases and type(mapId) == "number" and ns.Locale and ns.Locale.MapCanonicalName then
+        local canon = ns.Locale.MapCanonicalName(mapId)
+        if type(canon) == "string" and canon ~= "" then
+            local cNorm = NormalizeWSName(canon)
+            aliases = WAYSTONE_ALIASES[cNorm] or WAYSTONE_ALIASES[StripLeadingThe(cNorm)]
+        end
+    end
     local best, bestScore = nil, -1
     for _, ws in ipairs(all) do
         local score = -1
@@ -2171,11 +2215,11 @@ function Ebonhold.FindWaystone(zoneName, mapId, preferDungeon, waystoneIdHint)
         local wZoneStripped = StripLeadingThe(wZone)
         if type(waystoneIdHint) == "number" and waystoneIdHint > 0 and ws.id == waystoneIdHint then
             score = 120
-        elseif want ~= "" and (wName == want or wNameStripped == wantStripped) then
+        elseif want ~= "" and (wName == want or (wantStripped ~= "" and wNameStripped == wantStripped)) then
             score = 100
         elseif type(mapId) == "number" and ws.mapId == mapId then
             score = 90
-        elseif want ~= "" and (wZone == want or wZoneStripped == wantStripped) then
+        elseif want ~= "" and (wZone == want or (wantStripped ~= "" and wZoneStripped == wantStripped)) then
             score = 80
         elseif aliases then
             for _, al in ipairs(aliases) do

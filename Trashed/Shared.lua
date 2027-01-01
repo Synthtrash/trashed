@@ -676,6 +676,9 @@ local function IsConfirmedIdentityPart(val)
     if type(val) ~= "string" then return false end
     local trimmed = val:gsub("^%s+", ""):gsub("%s+$", "")
     if trimmed == "" then return false end
+    if ns.Locale and ns.Locale.IsUnknownSentinel then
+        return not ns.Locale.IsUnknownSentinel(trimmed)
+    end
     local low = trimmed:lower()
     if low == "unknown" or low == "unknown entity" then return false end
     return true

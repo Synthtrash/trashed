@@ -92,6 +92,8 @@ local function loadAddonFile(rel)
 end
 
 loadAddonFile("Shared.lua")
+loadAddonFile("Locale.lua")
+loadAddonFile("Locales/frFR.lua")
 loadAddonFile("Ebonhold.lua")
 loadAddonFile("Settings.lua")
 loadAddonFile("Bosses.lua")
@@ -126,15 +128,29 @@ assertEq(major, 1, "apiVersion")
 assertEq(addonVer, "1.4.1", "addonVersion")
 assertEq(api.IsRecording(), false, "IsRecording idle")
 
-local kind, trigger, isPeriodic = api.ClassifySpell(1063079, "Stormfang")
+local kind, trigger, isPeriodic, triggerSpellId = api.ClassifySpell(1063079, "Stormfang")
 assertEq(kind, "Echo", "ClassifySpell Echo kind")
 assertEq(trigger, "Windfury Attack", "ClassifySpell Echo trigger")
 assertEq(isPeriodic, false, "ClassifySpell Echo periodic")
+assertEq(triggerSpellId, 25504, "ClassifySpell Echo triggerSpellId")
 
-local nKind, nTrig, nPer = api.ClassifySpell(49238, "Lightning Bolt")
+local owKind, owTrig, owPer, owTrigId = api.ClassifySpell(200422, "Plaies ouvertes")
+assertEq(owKind, "Echo", "ClassifySpell Open Wounds child kind")
+assertEq(owTrig, "Open Wounds", "ClassifySpell Open Wounds trigger fallback")
+assertEq(owPer, false, "ClassifySpell Open Wounds periodic flag")
+assertEq(owTrigId, 200421, "ClassifySpell Open Wounds triggerSpellId")
+
+local dsKind, dsTrig, dsPer, dsTrigId = api.ClassifySpell(200673, "Double frappe")
+assertEq(dsKind, "Echo", "ClassifySpell Double Strike child kind")
+assertEq(dsTrig, "Double Strike", "ClassifySpell Double Strike trigger fallback")
+assertEq(dsPer, false, "ClassifySpell Double Strike periodic flag")
+assertEq(dsTrigId, 200672, "ClassifySpell Double Strike triggerSpellId")
+
+local nKind, nTrig, nPer, nTrigId = api.ClassifySpell(49238, "Lightning Bolt")
 assertEq(nKind, "Native", "ClassifySpell Native kind")
 assertEq(nTrig, nil, "ClassifySpell Native trigger")
 assertEq(nPer, false, "ClassifySpell Native periodic")
+assertEq(nTrigId, nil, "ClassifySpell Native triggerSpellId")
 
 -- 2. Callback registration validation & error isolation
 local ok, err = api.RegisterCallback("", "PULL_ENDED", function() end)
@@ -159,6 +175,7 @@ end))
 assert(api.RegisterCallback("B_Mutator", "PULL_ENDED", function(p)
     p.player.dps = -999
     p.spells = nil
+    if p.bossNpcIds then p.bossNpcIds[1] = -1 end
 end))
 assert(api.RegisterCallback("C_EbonBuilds", "PULL_ENDED", function(p)
     pullEvents[#pullEvents + 1] = p
@@ -235,6 +252,10 @@ assertEq(p1.apiVersion, 1, "pull apiVersion")
 assertEq(p1.kind, "pull", "pull kind")
 assertEq(p1.isBoss, true, "Patchwerk isBoss")
 assertEq(p1.isDummy, false, "Patchwerk not isDummy")
+assertEq(p1.mapId, 533, "Naxxramas mapId")
+assertEq(p1.bossNpcId, 16028, "Patchwerk bossNpcId")
+assert(type(p1.bossNpcIds) == "table" and p1.bossNpcIds[1] == 16028, "Patchwerk bossNpcIds")
+assertEq(p1.encounter, "patchwerk", "Patchwerk canonical encounter key")
 assertEq(p1.groupSize, 1, "solo groupSize")
 assertNear(p1.duration, 10.0, 0.01, "pull duration")
 assertEq(p1.player.damageEffective, 4000, "solo player effective damage")
@@ -249,6 +270,7 @@ assertNear(p1.byOrigin.Echo.effective, 2500, 0.1, "Echo effective")
 assertNear(p1.byOrigin.Echo.share, 2500 / 4000, 1e-4, "Echo share")
 assertEq(p1.spells[1063079].kind, "Echo", "Stormfang kind")
 assertEq(p1.spells[1063079].trigger, "Windfury Attack", "Stormfang trigger")
+assertEq(p1.spells[1063079].triggerSpellId, 25504, "Stormfang triggerSpellId")
 assertEq(p1.spells[1063079].isPet, false, "Stormfang not pet")
 assertEq(p1.spells[58734].isPet, true, "Fire Nova marked isPet")
 assertEq(p1.spells[49238].casts, 1, "Lightning Bolt casts")
@@ -257,6 +279,7 @@ assertEq(p1.spells[49238].casts, 1, "Lightning Bolt casts")
 local lastPull = api.GetLastPull()
 assert(lastPull ~= nil and lastPull.spells ~= nil, "GetLastPull unaffected by consumer mutation")
 assertNear(lastPull.player.dps, 400.0, 0.1, "GetLastPull dps intact")
+assert(lastPull.bossNpcIds ~= nil and lastPull.bossNpcIds[1] == 16028, "GetLastPull bossNpcIds unaffected by mutation")
 
 -- 4. Group pull: realHp.scope == "group", player.realDps == nil, ally damage excluded
 groupMembers = 4
@@ -281,18 +304,40 @@ assertEq(p2.player.realDps, nil, "player.realDps nil in group pulls")
 assertEq(p2.player.realActiveDps, nil, "player.realActiveDps nil in group pulls")
 assertNear(p2.realHp.realDps, 1000.0, 0.1, "realHp.realDps still exposes total group real DPS")
 
--- 5. Training Dummy pull sets isDummy = true, isBoss = false
+-- 5. Training Dummy pull in open-world city sets isDummy = true, isBoss = false, mapId = nil
 groupMembers = 0
+local dummyRec = { id = 70, kind = "open_world", zone = "Hurlevent", startedAtEpoch = nowEpoch, build = rec.build }
 local dummyGUID = "0xF1300079A8000001" -- NPC 31144
 nowClock = 1040.0
 Meter.Enter(nowClock)
-Meter.Event(rec, nowClock, nowClock, playerGUID, "SPELL_DAMAGE", playerGUID, "Trash", 0x511, dummyGUID, "Heroic Training Dummy", 0x10a48, 49238, "Lightning Bolt", 800, 0, false, false, 8, sessionStart)
+Meter.Event(dummyRec, nowClock, nowClock, playerGUID, "SPELL_DAMAGE", playerGUID, "Trash", 0x511, dummyGUID, "Heroic Training Dummy", 0x10a48, 49238, "Lightning Bolt", 800, 0, false, false, 8, sessionStart)
 nowClock = 1045.0
 Meter.ClosePull(nowClock)
 
 assertEq(#pullEvents, 3, "dummy PULL_ENDED fired")
 assertEq(pullEvents[3].isDummy, true, "dummy flagged isDummy")
 assertEq(pullEvents[3].isBoss, false, "dummy not flagged isBoss")
+assertEq(pullEvents[3].mapId, nil, "open-world city dummy has nil mapId (Hurlevent != Stockade)")
+assertEq(pullEvents[3].bossNpcId, nil, "dummy has nil bossNpcId")
+assertEq(pullEvents[3].bossNpcIds, nil, "dummy has nil bossNpcIds")
+assertEq(pullEvents[3].encounter, nil, "dummy has nil encounter")
+
+-- 5b. Dungeon trash pull has mapId set, isBoss = false, bossNpcId/bossNpcIds/encounter = nil
+local trashRec = { id = 71, kind = "dungeon", zone = "Halls of Stone", mapId = 599, startedAtEpoch = nowEpoch, build = rec.build }
+local trashGUID = "0xF130006D00000001" -- non-boss trash mob
+nowClock = 1050.0
+Meter.Enter(nowClock)
+Meter.Event(trashRec, nowClock, nowClock, playerGUID, "SPELL_DAMAGE", playerGUID, "Trash", 0x511, trashGUID, "Dark Rune Warrior", 0x10a48, 49238, "Lightning Bolt", 900, 0, false, false, 8, sessionStart)
+nowClock = 1055.0
+Meter.ClosePull(nowClock)
+
+assertEq(#pullEvents, 4, "trash PULL_ENDED fired")
+assertEq(pullEvents[4].isBoss, false, "trash not flagged isBoss")
+assertEq(pullEvents[4].isDummy, false, "trash not flagged isDummy")
+assertEq(pullEvents[4].mapId, 599, "dungeon trash pull preserves mapId")
+assertEq(pullEvents[4].bossNpcId, nil, "trash pull has nil bossNpcId")
+assertEq(pullEvents[4].bossNpcIds, nil, "trash pull has nil bossNpcIds")
+assertEq(pullEvents[4].encounter, nil, "trash pull has nil encounter")
 
 -- 6. SESSION_ENDED & build.echoes spellId map
 rec.endedAtEpoch = nowEpoch
@@ -302,7 +347,11 @@ assertEq(#sessionEvents, 1, "SESSION_ENDED fired")
 local s1 = sessionEvents[1]
 assertEq(s1.kind, "session", "session kind")
 assertEq(s1.sessionId, 7, "sessionId")
-assertEq(s1.pullCount, 3, "session pullCount")
+assertEq(s1.mapId, 533, "session mapId")
+assertEq(s1.bossNpcId, 16028, "session bossNpcId")
+assert(type(s1.bossNpcIds) == "table" and s1.bossNpcIds[1] == 16028, "session bossNpcIds")
+assertEq(s1.encounter, nil, "session encounter is nil (pulls only)")
+assertEq(s1.pullCount, 2, "session pullCount")
 assertEq(s1.torment, 4, "session torment")
 assert(s1.build ~= nil, "session build present")
 assertEq(s1.build.talentsSummary, "0/53/18", "build talentsSummary")

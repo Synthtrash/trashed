@@ -30,6 +30,9 @@ jobs:
       - name: Run TrashedAPI LuaJIT tests
         run: luajit tests/api_test.lua
 
+      - name: Run Locale & frFR LuaJIT tests
+        run: luajit tests/locale_test.lua
+
       - name: Test release packaging (without publishing)
         env:
           OUT_DIR: ${{ runner.temp }}/dist

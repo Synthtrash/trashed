@@ -238,6 +238,56 @@ local function CountPlayerDeaths(kind, meterRun, segment, playerKey)
     return count
 end
 
+local function AppendUnique(out, seen, val)
+    if type(val) ~= "number" or seen[val] then return end
+    seen[val] = true
+    out[#out + 1] = val
+end
+
+local function CollectPullBossIds(p, out, seen)
+    if type(p) ~= "table" then return nil end
+    local enc = p.encounter
+    if type(p.bossNpcIds) == "table" then
+        for i = 1, #p.bossNpcIds do AppendUnique(out, seen, p.bossNpcIds[i]) end
+    end
+    AppendUnique(out, seen, p.bossNpcId)
+    if type(p.parts) == "table" then
+        local partNames = {}
+        for name in pairs(p.parts) do
+            if type(name) == "string" and name ~= "" then
+                partNames[#partNames + 1] = name
+            end
+        end
+        table.sort(partNames)
+        for i = 1, #partNames do
+            local part = p.parts[partNames[i]]
+            if type(part) == "table" then
+                if not enc and type(part.encKey) == "string" then enc = part.encKey end
+                if type(part.npcIds) == "table" then
+                    for j = 1, #part.npcIds do AppendUnique(out, seen, part.npcIds[j]) end
+                end
+                AppendUnique(out, seen, part.npcId)
+            end
+        end
+    end
+    return enc
+end
+
+local function ResolveBossIds(kind, meterRun, segment)
+    local ids, seen = {}, {}
+    local enc = nil
+    if kind == "pull" then
+        enc = CollectPullBossIds(segment, ids, seen)
+    elseif meterRun and type(meterRun.pulls) == "table" then
+        for i = 1, #meterRun.pulls do
+            CollectPullBossIds(meterRun.pulls[i], ids, seen)
+        end
+    end
+    local bossNpcIds = #ids > 0 and ids or nil
+    local bossNpcId = bossNpcIds and bossNpcIds[1] or nil
+    return bossNpcId, bossNpcIds, enc
+end
+
 local function BuildSummary(kind, rec, meterRun, segment)
     if not meterRun or not segment then return nil end
     local playerKey = meterRun.player
@@ -249,6 +299,14 @@ local function BuildSummary(kind, rec, meterRun, segment)
     local groupSize = ResolveGroupSize(kind, meterRun, segment)
     local isBoss, isDummy = ResolvePullFlags(kind, rec, meterRun, segment)
     local torment = ResolveTorment(kind, rec, segment)
+    local bossNpcId, bossNpcIds, encounter = ResolveBossIds(kind, meterRun, segment)
+    local zoneName = (rec and rec.zone) or meterRun.name
+    local mapId = (rec and rec.mapId) or meterRun.mapId
+        or (ns.Locale and ns.Locale.ResolveMapId and ns.Locale.ResolveMapId(zoneName)) or nil
+    if not mapId and bossNpcId and ns.Locale and ns.Locale.BossByNpcId then
+        local bInfo = ns.Locale.BossByNpcId(bossNpcId)
+        if bInfo then mapId = bInfo.map end
+    end
 
     local totals = { raw = 0, effective = 0, capHits = 0 }
     local rawSpells = {}
@@ -270,11 +328,12 @@ local function BuildSummary(kind, rec, meterRun, segment)
         local spellName = (meta and meta.name) or (type(id) == "number" and GetSpellInfo and GetSpellInfo(id)) or tostring(id)
         local origin = (meta and meta.kind) or (Meter.ClassifyOrigin and Meter.ClassifyOrigin(id, spellName)) or "Other"
         if not byOrigin[origin] then origin = "Other" end
-        local trigger, isPeriodic = nil, false
+        local trigger, isPeriodic, triggerSpellId = nil, false, nil
         if type(id) == "number" and Meter.ProcSource then
-            local trig, per = Meter.ProcSource(id)
+            local trig, per, _, trigId = Meter.ProcSource(id)
             trigger = trig
             isPeriodic = per == true
+            triggerSpellId = trigId
         end
         local share = totals.effective > 0 and (row.effective / totals.effective) or 0
         local dps = duration > 0 and (row.effective / duration) or 0
@@ -283,6 +342,7 @@ local function BuildSummary(kind, rec, meterRun, segment)
             name = spellName,
             kind = origin,
             trigger = trigger,
+            triggerSpellId = triggerSpellId,
             isPeriodic = isPeriodic,
             isPet = row.hasPet and not row.hasDirect,
             raw = row.raw,
@@ -347,6 +407,10 @@ local function BuildSummary(kind, rec, meterRun, segment)
         pullCount = (kind == "session") and (meterRun.pulls and #meterRun.pulls or 0) or 1,
         name = segment.name or (rec and rec.zone) or "Unknown",
         zone = (rec and rec.zone) or meterRun.name or "Unknown",
+        mapId = mapId,
+        bossNpcId = bossNpcId,
+        bossNpcIds = bossNpcIds,
+        encounter = encounter,
         instanceType = (rec and rec.kind) or "open_world",
         isBoss = isBoss,
         isDummy = isDummy,
@@ -527,13 +591,14 @@ end
 
 function API.ClassifySpell(spellId, spellName)
     local kind = (Meter and Meter.ClassifyOrigin) and Meter.ClassifyOrigin(spellId, spellName) or "Other"
-    local trigger, isPeriodic = nil, false
+    local trigger, isPeriodic, triggerSpellId = nil, false, nil
     if type(spellId) == "number" and Meter and Meter.ProcSource then
-        local trig, per = Meter.ProcSource(spellId)
+        local trig, per, _, trigId = Meter.ProcSource(spellId)
         trigger = trig
         isPeriodic = per == true
+        triggerSpellId = trigId
     end
-    return kind, trigger, isPeriodic
+    return kind, trigger, isPeriodic, triggerSpellId
 end
 
 ns.API = API

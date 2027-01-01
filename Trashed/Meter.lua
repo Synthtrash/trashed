@@ -401,14 +401,23 @@ local children = {
     [101925] = "Echo",
     [153100] = "Affix", [154100] = "Affix", [154101] = "Affix", [154400] = "Affix",
     [154800] = "Affix", [155000] = "Affix", [155100] = "Affix", [155200] = "Affix", [155400] = "Affix",
-    [200015] = "Echo", [200043] = "Echo", [200233] = "Echo", [200235] = "Echo",
+    [200015] = "Echo", [200030] = "Echo", [200043] = "Echo", [200049] = "Echo", [200051] = "Echo",
+    [200073] = "Echo", [200078] = "Echo", [200079] = "Echo", [200086] = "Echo", [200120] = "Echo",
+    [200207] = "Echo", [200214] = "Echo", [200218] = "Echo", [200221] = "Echo",
+    [200233] = "Echo", [200235] = "Echo", [200422] = "Echo", [200426] = "Echo", [200587] = "Echo",
     [200600] = "Echo", [200608] = "Echo", [200610] = "Echo", [200611] = "Echo", [200612] = "Echo",
-    [200643] = "Echo", [200664] = "Echo", [200757] = "Echo", [200847] = "Echo", [200848] = "Echo",
-    [200854] = "Echo", [200868] = "Echo",
-    [201420] = "Echo", [201435] = "Echo", [201436] = "Echo", [201443] = "Echo", [201449] = "Echo", [201761] = "Echo",
-    [1000041] = "Echo", [1000820] = "Echo", [1003013] = "Echo", [1003017] = "Echo", [1003028] = "Echo", [1003029] = "Echo", [1003089] = "Echo",
+    [200643] = "Echo", [200645] = "Echo", [200647] = "Echo", [200652] = "Echo",
+    [200664] = "Echo", [200673] = "Echo", [200697] = "Echo", [200698] = "Echo", [200702] = "Echo",
+    [200721] = "Echo", [200723] = "Echo", [200757] = "Echo", [200836] = "Echo", [200847] = "Echo",
+    [200848] = "Echo", [200854] = "Echo", [200865] = "Echo", [200868] = "Echo", [201251] = "Echo",
+    [201302] = "Echo", [201310] = "Echo", [201420] = "Echo", [201435] = "Echo", [201436] = "Echo",
+    [201443] = "Echo", [201445] = "Echo", [201449] = "Echo", [201761] = "Echo", [201781] = "Echo",
+    [1000041] = "Echo", [1000047] = "Echo", [1000820] = "Echo",
+    [1003013] = "Echo", [1003017] = "Echo", [1003021] = "Echo", [1003028] = "Echo", [1003029] = "Echo", [1003089] = "Echo",
+    [1016003] = "Echo", [1016022] = "Echo", [1016035] = "Echo", [1016051] = "Echo", [1016055] = "Echo",
+    [1030033] = "Echo", [1030065] = "Echo",
     [1060055] = "Echo", [1061801] = "Echo", [1063005] = "Echo", [1063017] = "Echo", [1063023] = "Echo", [1063028] = "Echo",
-    [1063056] = "Echo", [1063079] = "Echo", [1063085] = "Echo", [1063087] = "Echo", [1063088] = "Echo",
+    [1063056] = "Echo", [1063079] = "Echo", [1063083] = "Echo", [1063085] = "Echo", [1063087] = "Echo", [1063088] = "Echo",
     [104891] = "Native", -- Earthen Cleave
 }
 -- Ebonhold Spell.dbc trigger links and parent spell descriptions. Some payoff
@@ -418,10 +427,18 @@ local triggers = {
     [10444] = "Flametongue Weapon", [25504] = "Windfury Weapon", [92006] = "Lava Lash",
     [100582] = "Killing blow", [100902] = "Enduring Vitality", [100942] = "Second Wind",
     [101438] = "Momentum stacks", [101925] = "Searing Brand", [103649] = "Overpowering Force", [111339] = "Killing blow",
-    [156700] = "Vampirism", [200600] = "Drillmaster's Rebuke",
+    [156700] = "Vampirism",
+    [200030] = "Immolation Aura", [200049] = "Burning Touch", [200051] = "Focused Assault",
+    [200207] = "Scorched Sky", [200214] = "Riven Sky", [200218] = "Stormtorn Sky", [200221] = "Sanctified Sky",
+    [200422] = "Open Wounds", [200426] = "Sweeping Blows", [200587] = "Widow's Venom",
+    [200600] = "Drillmaster's Rebuke",
     [200608] = "Edict of the Four", [200610] = "Edict of the Four",
     [200611] = "Edict of the Four", [200612] = "Edict of the Four",
-    [200643] = "Crypt Lord's Swarm", [200847] = "Constellations", [200848] = "Falling Stars",
+    [200643] = "Crypt Lord's Swarm", [200673] = "Double Strike",
+    [200697] = "Reaper's Doom", [200698] = "Scorching Wounds", [200702] = "Reap the Weak",
+    [200721] = "Arcane Weapon", [200723] = "Tunnel Vision",
+    [200836] = "Shadow Crash", [200847] = "Constellations", [200848] = "Falling Stars", [200865] = "Unstable Missiles",
+    [201251] = "Echoing Tides", [201302] = "Impaler's Tribute", [201310] = "Rage of the Colossus",
     [201420] = "Shattered Resonance", [201435] = "Unstable Infusion", [1000820] = "Soul Rift",
     [1003017] = "Enrage", [1003028] = "Heroic Strike",
     [1003029] = "Cleave", [1003089] = "Bloodrage", [1060055] = "Flame Shock",
@@ -429,11 +446,28 @@ local triggers = {
     [1063079] = "Windfury Attack", [1063085] = "Flametongue Attack",
     [1063087] = "Rolling Thunder", [1063088] = "Rolling Thunder",
 }
+local triggerIds = {
+    [10444] = 58790, [25504] = 58804, [92006] = 60103, [100942] = 29838,
+    [200030] = 200029, [200049] = 200048, [200051] = 200050,
+    [200207] = 200205, [200214] = 200213, [200218] = 200216, [200221] = 200220,
+    [200422] = 200421, [200426] = 200425, [200587] = 200585,
+    [200643] = 200584, [200673] = 200672,
+    [200697] = 200695, [200698] = 200699, [200702] = 200703,
+    [200721] = 200720, [200723] = 200722,
+    [200836] = 200834, [200865] = 200864,
+    [201251] = 201250, [201302] = 201300, [201310] = 201308,
+    [1003017] = 12880, [1003028] = 47450, [1003029] = 47520, [1003089] = 2687,
+    [1060055] = 49233, [1063005] = 53817, [1063023] = 17364, [1063056] = 51533,
+    [1063079] = 25504, [1063085] = 10444,
+}
 local periodic = {[100902] = true, [100942] = true, [155400] = true, [200643] = true, [200664] = true}
 
 function Meter.ProcSource(id)
     local kind = children[id]
-    return triggers[id] or (kind ~= "Native" and kind or nil), periodic[id], kind
+    local trigId = triggerIds[id]
+    local trigName = trigId and GetSpellInfo and GetSpellInfo(trigId) or nil
+    if type(trigName) ~= "string" or trigName == "" then trigName = nil end
+    return trigName or triggers[id] or (kind ~= "Native" and kind or nil), periodic[id], kind, trigId
 end
 
 local perkIndex, affixIndex, names, passives
@@ -447,10 +481,18 @@ local function Origin(id, name)
     if perks and perks[id] then return "Echo" end
     if not names or perks ~= perkIndex or affixes ~= affixIndex then
         perkIndex, affixIndex, names, passives = perks, affixes, {}, {}
-        for _, p in pairs(perks or {}) do
-            if p.comment then
+        for perkId, p in pairs(perks or {}) do
+            if type(perkId) == "number" and GetSpellInfo then
+                local locName = GetSpellInfo(perkId)
+                if type(locName) == "string" and locName ~= "" then
+                    names[locName] = true
+                    if ns.Locale and ns.Locale.Fold then names[ns.Locale.Fold(locName)] = true end
+                end
+            end
+            if type(p) == "table" and p.comment then
                 local n = p.comment:gsub(" %- %a+$", ""):gsub("^[%a ]+ %- ", "")
                 names[n] = true
+                if ns.Locale and ns.Locale.Fold then names[ns.Locale.Fold(n)] = true end
             end
         end
         for _, family in pairs(affixes and affixes.families or {}) do
@@ -460,8 +502,20 @@ local function Origin(id, name)
         end
     end
     if passives[id] or (affixes and affixes.bySpell and affixes.bySpell[id]) then return "Affix" end
-    if id >= 200000 and type(name) == "string" and (names[name] or names[name:match("%((.-)%)$") or ""]) then return "Echo" end
+    if id >= 200000 and type(name) == "string" then
+        if names[name] then return "Echo" end
+        if ns.Locale and ns.Locale.Fold and names[ns.Locale.Fold(name)] then return "Echo" end
+        local paren = name:match("%((.-)%)$")
+        if paren and (names[paren] or (ns.Locale and ns.Locale.Fold and names[ns.Locale.Fold(paren)])) then
+            return "Echo"
+        end
+    end
     return "Other"
+end
+
+function Meter.ResetLocaleCaches()
+    Catalog.shieldNamesLocalized = false
+    perkIndex, affixIndex, names, passives = nil, nil, nil, nil
 end
 
 function Meter.ClassifyOrigin(id, name)
@@ -692,15 +746,22 @@ local function Compact(series)
 end
 
 local function BossName(rec, name, guid)
-    if not name then return end
-    local cached = bosses[name]
-    if cached ~= nil then return cached end
-    local res, definite = ns.Bosses.MeterBoss(rec, name, guid)
-    if res then
-        bosses[name] = res
-        return res
+    local npcId = ns.Locale and ns.Locale.NpcId and ns.Locale.NpcId(guid)
+    if not name and not npcId then return end
+    local cacheKey = npcId or name
+    local cached = bosses[cacheKey]
+    if cached ~= nil then
+        if cached == false then return nil end
+        return cached.res, cached.enc, cached.npcId
     end
-    if definite then bosses[name] = false end
+    local canCache = not npcId or (type(name) == "string" and name ~= "")
+    local res, definite, enc, resNpcId = ns.Bosses.MeterBoss(rec, name, guid)
+    if res then
+        local entry = { res = res, enc = enc, npcId = resNpcId or npcId }
+        if canCache then bosses[cacheKey] = entry end
+        return entry.res, entry.enc, entry.npcId
+    end
+    if definite and canCache then bosses[cacheKey] = false end
     return nil
 end
 
@@ -708,13 +769,26 @@ end
 -- training dummies by name, but not invisible encounter helpers named "Dummy".
 local dummyIDs = {[31144] = true, [31146] = true, [32666] = true, [32667] = true}
 local function TrainingDummy(name, guid, flags)
+    if ns.Locale and ns.Locale.IsTrainingDummy then
+        return ns.Locale.IsTrainingDummy(name, guid, flags)
+    end
     if Flag(flags, 0x400) then return false end
     return name and (name:find("Training Dummy", 1, true) or name == "Practice Dummy" or name == "Target Dummy")
-        or guid:sub(1, 6) == "0xF130" and dummyIDs[tonumber(guid:sub(7, 12), 16)]
+        or (guid and guid:sub(1, 6) == "0xF130" and dummyIDs[tonumber(guid:sub(7, 12), 16)])
+end
+
+local function AppendUniqueId(tbl, field, val)
+    if not val then return end
+    local arr = tbl[field]
+    if not arr then tbl[field] = { val }; return end
+    for i = 1, #arr do
+        if arr[i] == val then return end
+    end
+    arr[#arr + 1] = val
 end
 
 local timelineTargets
-local function Engage(name, guid, t, dummy)
+local function Engage(name, guid, t, dummy, encKey, npcId)
     if not timelineTargets then
         timelineTargets, defeated = {}, {}
         pull.name, pull.timelineStart = name, t
@@ -732,6 +806,16 @@ local function Engage(name, guid, t, dummy)
         local snap = ns.Ebonhold.GetSnapshot()
         part.tier = snap and snap.torment or nil
     end
+    if encKey then
+        part.encKey = part.encKey or encKey
+        if not pull.encounter then pull.encounter = encKey end
+    end
+    if npcId then
+        part.npcId = part.npcId or npcId
+        AppendUniqueId(part, "npcIds", npcId)
+        pull.bossNpcId = pull.bossNpcId or npcId
+        AppendUniqueId(pull, "bossNpcIds", npcId)
+    end
     timelineTargets[guid] = part
     return part
 end
@@ -747,10 +831,12 @@ function Meter.MeleeTime(part, start, stop)
     end
 end
 
-local function Kill(rec, part, name, t)
-    defeated[name] = true
+local function Kill(rec, part, name, t, guid)
+    if name then defeated[name] = true end
+    local deadId = ns.Locale and ns.Locale.NpcId and ns.Locale.NpcId(guid)
+    if deadId then defeated[deadId] = true end
     for _, alive in pairs(timelineTargets) do if alive == part then return end end
-    if part.killed or not ns.Bosses.MeterBossComplete(part.name, defeated) then return end
+    if part.killed or not ns.Bosses.MeterBossComplete(part.name, defeated, part.encKey, rec and rec.mapId) then return end
     part.killed = true
     part.seconds = t - part.startT
     local tier, snap = part.tier, ns.Ebonhold.GetSnapshot()
@@ -781,6 +867,8 @@ local function Kill(rec, part, name, t)
     local best = records[key] or {scope = "boss", name = part.name, zone = rec.zone, tier = pbTier, mode = mode,
         raidSize = raidSize, instanceDiff = instDiff, difficultyName = rec.difficultyName}
     best.scope = "boss"
+    best.mapId = best.mapId or rec.mapId
+    best.npcId = best.npcId or part.npcId
     records[key] = best
     local wins = {}
     if not best.seconds or part.seconds < best.seconds then
@@ -851,6 +939,7 @@ function Meter.RecordInstanceBest(rec)
     local best = records[key] or {scope = "instance", kind = rec.kind, name = label, zone = rec.zone or label,
         tier = pbTier, mode = mode, raidSize = raidSize, instanceDiff = instDiff, difficultyName = rec.difficultyName}
     best.scope = "instance"
+    best.mapId = best.mapId or rec.mapId
     records[key] = best
     local wins = {}
     if rec.kind ~= "trial" then
@@ -1030,6 +1119,13 @@ local function GetShieldDesc(spellId, spellName)
     if spellId and Catalog.shieldBlocklist[spellId] then return nil end
     if spellId and Catalog.shields[spellId] then return Catalog.shields[spellId] end
     if (not spellId or spellId == 0 or spellId >= 100000) and type(spellName) == "string" then
+        if not Catalog.shieldNamesLocalized and ns.Locale and ns.Locale.PopulateShieldNames then
+            Catalog.shieldNamesLocalized = true
+            ns.Locale.PopulateShieldNames(Catalog.shieldNames)
+        end
+        if ns.Locale and ns.Locale.LookupShieldByName then
+            return ns.Locale.LookupShieldByName(Catalog.shieldNames, spellName)
+        end
         return Catalog.shieldNames[spellName:lower()]
     end
     return nil
@@ -1872,7 +1968,7 @@ local function HandleUnitDeath(rec, now, dest, target, event, sessionStart)
             timelineTargets[dest] = nil
             if boss ~= pull then
                 boss.seconds = now - sessionStart - boss.startT
-                if event == "UNIT_DIED" then Kill(rec, boss, target or boss.name, now - sessionStart) end
+                if event == "UNIT_DIED" then Kill(rec, boss, target or boss.name, now - sessionStart, dest) end
             end
             if (not rec or rec.kind ~= "trial") and not next(timelineTargets) then
                 pull.timelineEnd = now - sessionStart
@@ -1921,11 +2017,17 @@ local function ResolvePart(rec, dest, target, destFlags, t)
     if part then return part end
     local dummy = TrainingDummy(target, dest, destFlags)
     local trial = rec and rec.kind == "trial"
-    local encounter = dummy and (target or "Training Dummy")
-        or BossName(rec, target, dest)
-        or (trial and ((rec.trial == 1 and "Trial of the Champion") or (rec.trial == 3 and "Trial of the Crusader") or target or "Trial"))
+    local encounter, bEnc, bNpcId
+    if dummy then
+        encounter = target or "Training Dummy"
+    else
+        encounter, bEnc, bNpcId = BossName(rec, target, dest)
+        if not encounter and trial then
+            encounter = (rec.trial == 1 and "Trial of the Champion") or (rec.trial == 3 and "Trial of the Crusader") or target or "Trial"
+        end
+    end
     if encounter then
-        part = Engage(encounter, dest, t, dummy or trial)
+        part = Engage(encounter, dest, t, dummy or trial, bEnc, bNpcId)
         if dummy then
             pull.isDummy = true
         elseif not trial then
@@ -2108,8 +2210,8 @@ function Meter.Event(rec, now, combatStart, playerGUID, event, src, name, flags,
         if not healing and not grouped and src and event ~= "ENVIRONMENTAL_DAMAGE" and event ~= "ENVIRONMENTAL_MISSED"
             and event ~= "SPELL_PERIODIC_DAMAGE" and targets[src] == nil then
             targets[src] = false
-            local boss = BossName(rec, name, src)
-            if boss then targets[src] = Engage(boss, src, t, rec and rec.kind == "trial") end
+            local boss, bEnc, bNpcId = BossName(rec, name, src)
+            if boss then targets[src] = Engage(boss, src, t, rec and rec.kind == "trial", bEnc, bNpcId) end
         end
         if healing and grouped then
             Record(t, "healing", key, id, raw, effective, crit, school, now)

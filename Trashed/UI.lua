@@ -160,29 +160,36 @@ end
 local function ReadScanLines(tip, isUnitBuff)
     local prefix = S.scanTipName .. "TextLeft"
     local lines, n = {}, tip:NumLines() or 0
+    local noiseFn = ns.Locale and ns.Locale.IsTooltipNoiseLine
     for i = 2, n do
         local fs = _G[prefix .. i]
         local txt = fs and fs.GetText and fs:GetText()
         if type(txt) == "string" then
             txt = txt:match("^%s*(.-)%s*$")
-            local isTag = (not txt:find("%s") and (n <= 2 or txt == "Tormented" or txt == "Magic" or txt == "Curse" or txt == "Disease" or txt == "Poison"))
-            if txt ~= ""
-                and not isTag
-                and not txt:match("^Rank %d+$")
-                and not txt:match("remaining$")
-                and not txt:match("^Instant")
-                and not txt:match("^Passive$")
-                and not txt:match("^Channeled$")
-                and not txt:match("^Melee Range$")
-                and not txt:match("^%d[%d%.,%- ]*yd range$")
-                and not txt:match("^%d[%d%., ]*sec cast$")
-                and not txt:match("^%d[%d%., ]*[%a]+ cooldown$")
-                and not txt:match("^%d[%d%., ]*%%?%s*[Bb]?a?s?e?%s*Mana$")
-                and not txt:match("^%d+%s+Energy$")
-                and not txt:match("^%d+%s+Rage$")
-                and not txt:match("^%d+%s+Runic Power$") then
-                if not isUnitBuff or not txt:match("^%d[%d%., ]*[smhd]%s*$") then
+            if noiseFn then
+                if txt ~= "" and not noiseFn(txt, isUnitBuff, n) then
                     lines[#lines + 1] = txt
+                end
+            else
+                local isTag = (not txt:find("%s") and (n <= 2 or txt == "Tormented" or txt == "Magic" or txt == "Curse" or txt == "Disease" or txt == "Poison"))
+                if txt ~= ""
+                    and not isTag
+                    and not txt:match("^Rank %d+$")
+                    and not txt:match("remaining$")
+                    and not txt:match("^Instant")
+                    and not txt:match("^Passive$")
+                    and not txt:match("^Channeled$")
+                    and not txt:match("^Melee Range$")
+                    and not txt:match("^%d[%d%.,%- ]*yd range$")
+                    and not txt:match("^%d[%d%., ]*sec cast$")
+                    and not txt:match("^%d[%d%., ]*[%a]+ cooldown$")
+                    and not txt:match("^%d[%d%., ]*%%?%s*[Bb]?a?s?e?%s*Mana$")
+                    and not txt:match("^%d+%s+Energy$")
+                    and not txt:match("^%d+%s+Rage$")
+                    and not txt:match("^%d+%s+Runic Power$") then
+                    if not isUnitBuff or not txt:match("^%d[%d%., ]*[smhd]%s*$") then
+                        lines[#lines + 1] = txt
+                    end
                 end
             end
         end
@@ -207,29 +214,64 @@ function Meter.CaptureBuffDesc(id, buffIndex)
     if type(id) ~= "number" or id <= 0 or not buffIndex then return end
     S.buffDescSeen = S.buffDescSeen or {}
     if S.buffDescSeen[id] then return end
-    S.buffDescSeen[id] = true
+    local dirtyCleared = false
     local store = ns.GetAccountStore and ns.GetAccountStore("meterBuffDescs", false)
     if store and type(store[id]) == "string" and store[id] ~= "" then
-        S.spellDesc = S.spellDesc or {}
-        S.spellDesc[id] = store[id]
-        return
+        local body = store[id]
+        if ns.Locale and ns.Locale.SanitizeBuffDesc then
+            local clean, changed = ns.Locale.SanitizeBuffDesc(body)
+            if changed then
+                store[id] = clean
+                if not clean then dirtyCleared = true end
+            elseif not clean then
+                dirtyCleared = true
+            end
+            body = clean
+        end
+        if body and body ~= "" then
+            S.spellDesc = S.spellDesc or {}
+            S.spellDesc[id] = body
+            S.buffDescSeen[id] = true
+            return
+        end
     end
     local tip = EnsureScanTip()
     if not tip or not tip.SetUnitBuff then return end
     tip:SetOwner(WorldFrame or UIParent, "ANCHOR_NONE")
     tip:ClearLines()
     if not pcall(tip.SetUnitBuff, tip, "player", buffIndex) then return end
-    SaveBuffDesc(id, ReadScanLines(tip, true))
+    local body = ReadScanLines(tip, true)
+    if body then
+        if dirtyCleared and store and store[id] ~= nil then store[id] = nil end
+        SaveBuffDesc(id, body)
+        S.buffDescSeen[id] = true
+    elseif not dirtyCleared then
+        S.buffDescSeen[id] = true
+    end
 end
 
 function U.SpellDescription(id)
     if type(id) ~= "number" or id <= 0 then return nil end
     S.spellDesc = S.spellDesc or {}
     if type(S.spellDesc[id]) == "string" then return S.spellDesc[id] end
+    local dirtyCleared = false
     local store = ns.GetAccountStore and ns.GetAccountStore("meterBuffDescs", false)
     if store and type(store[id]) == "string" and store[id] ~= "" then
-        S.spellDesc[id] = store[id]
-        return store[id]
+        local body = store[id]
+        if ns.Locale and ns.Locale.SanitizeBuffDesc then
+            local clean, changed = ns.Locale.SanitizeBuffDesc(body)
+            if changed then
+                store[id] = clean
+                if not clean then dirtyCleared = true end
+            elseif not clean then
+                dirtyCleared = true
+            end
+            body = clean
+        end
+        if body and body ~= "" then
+            S.spellDesc[id] = body
+            return body
+        end
     end
     -- Live buff check: reads AuraDescription directly if the buff is active right now.
     if type(UnitBuff) == "function" then
@@ -244,6 +286,7 @@ function U.SpellDescription(id)
                     if pcall(tip.SetUnitBuff, tip, "player", i) then
                         local body = ReadScanLines(tip, true)
                         if body then
+                            if dirtyCleared and store and store[id] ~= nil then store[id] = nil end
                             SaveBuffDesc(id, body)
                             return body
                         end
@@ -256,18 +299,23 @@ function U.SpellDescription(id)
     if S.spellDesc[id] == false then return nil end
     local tip = EnsureScanTip()
     if not tip or not tip.SetHyperlink then
-        S.spellDesc[id] = false
+        if not dirtyCleared then S.spellDesc[id] = false end
         return nil
     end
     tip:SetOwner(WorldFrame or UIParent, "ANCHOR_NONE")
     tip:ClearLines()
     if not pcall(tip.SetHyperlink, tip, "spell:" .. id) then
-        S.spellDesc[id] = false
+        if not dirtyCleared then S.spellDesc[id] = false end
         return nil
     end
     local body = ReadScanLines(tip, false)
-    S.spellDesc[id] = body or false
-    return body
+    if body then
+        S.spellDesc[id] = body
+        if dirtyCleared and store and store[id] ~= nil then store[id] = nil end
+        return body
+    end
+    if not dirtyCleared then S.spellDesc[id] = false end
+    return nil
 end
 
 function U.StripEscapes(text)
