@@ -457,7 +457,7 @@ local config, active, lastSnap = nil, false, nil
         local function StripAuxMaps(m)
             local changed = false
             local mc = CloneShallow(m)
-            local keys = { "enemyCasts", "cdEvents", "groupBuffs", "enemySpells", "debuffs", "realHp", "buffSpans", "debuffSpans" }
+            local keys = { "enemyCasts", "cdEvents", "groupBuffs", "enemySpells", "debuffs", "realHp", "buffSpans", "debuffSpans", "resources" }
             for i = 1, #keys do
                 local k = keys[i]
                 if mc[k] ~= nil then mc[k] = nil; changed = true end
@@ -2746,6 +2746,9 @@ local config, active, lastSnap = nil, false, nil
         local isShieldAura = isAura and toFriendlyDst and ready and not runtime.cutoffReached
         local wantAura = isAura and ready and not runtime.cutoffReached and ns.Trashed.Aura ~= nil and (fromFriendlySrc or toFriendlyDst)
         local isCastSuccess = subEvent == "SPELL_CAST_SUCCESS"
+        local isResource = (subEvent == "SPELL_ENERGIZE" or subEvent == "SPELL_PERIODIC_ENERGIZE"
+            or subEvent == "SPELL_LEECH" or subEvent == "SPELL_PERIODIC_LEECH")
+            and (fromFriendlySrc or toFriendlyDst)
         local wantCast = isCastSuccess and ready and not runtime.cutoffReached and ns.Trashed.Cast ~= nil and (
             fromFriendlySrc
             or (srcFlags and HasFlag(srcFlags, 0x40) and HasFlag(srcFlags, 0x800)
@@ -2780,7 +2783,7 @@ local config, active, lastSnap = nil, false, nil
             and type(a9) == "number" and a9 >= 100000
         -- Fast-return when nothing cares about this CLEU event (avoids date()/FormatCombatLogStamp()/Round2()).
         if not amount and not summon and not missed and not prevented and not utility and not deathEv
-            and not isProcSig and not isShieldAura and not wantCast and not wantAura
+            and not isProcSig and not isShieldAura and not wantCast and not wantAura and not isResource
             and not (rec.shaman and runtime.sh) then
             return
         end
@@ -2801,10 +2804,20 @@ local config, active, lastSnap = nil, false, nil
             if wantCast then
                 ns.Trashed.Cast(rec, nowC, playerGUID, srcGUID, srcName, srcFlags, dstGUID, dstName, dstFlags, a9, a10, runtime.sessionStartClock)
             end
+            if isResource and ns.Trashed.Resource then
+                local resAmt = (subEvent == "SPELL_LEECH" or subEvent == "SPELL_PERIODIC_LEECH")
+                    and (tonumber(a14) or 0) or (tonumber(a12) or 0)
+                if resAmt <= -1000000 then resAmt = resAmt + 4294967296 end
+                local resPower = tonumber(a13)
+                if resAmt > 0 and resPower ~= nil then
+                    ns.Trashed.Resource(rec, nowC, playerGUID, subEvent, srcGUID, srcName, srcFlags, dstGUID, dstName, dstFlags, a9, a10, resAmt, resPower, runtime.sessionStartClock)
+                end
+            end
             if healing and not toFriendlyDst and ns.Trashed.EnemyHeal and amount and amount > 0 then
                 ns.Trashed.EnemyHeal(nowC, dstGUID, amount)
             end
         end
+        if isResource then return end
         local metered = not runtime.cutoffReached and (summon or ready and (amount or missed or prevented or utility
             or deathEv)) and wantMeter
         local personal

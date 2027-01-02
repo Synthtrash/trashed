@@ -41,6 +41,15 @@ local C = {
         { report = "cooldowns", head = "Cooldown", column = "Uses", rate = "Per min", tip = "Defensive and major raid cooldowns used." },
         { report = "avoidable", head = "Enemy spell", column = "Damage", rate = "Share", tip = "Enemy abilities by damage dealt. Click a spell to see which players got hit." },
         { report = "threat", head = "Threat", column = "Threat", rate = "%", tip = "Live threat against your current target." },
+        { label = "Resources", title = "Resources", report = "resources", key = "meterShowResources", head = "Resources", column = "Gained", rate = "Rate", tip = "Mana, Rage, Energy, Runic Power and Focus gained by player and spell. Click a player to inspect spells." },
+    },
+    powerTypes = {
+        [0] = { name = "Mana",        short = "Mana",  color = { .28, .62, 1 } },
+        [1] = { name = "Rage",        short = "Rage",  color = { .95, .3,  .3 } },
+        [2] = { name = "Focus",       short = "Focus", color = { 1,   .56, .25 } },
+        [3] = { name = "Energy",      short = "Energy", color = { 1,  .86, .25 } },
+        [5] = { name = "Runes",       short = "Runes", color = { .55, .78, .92 } },
+        [6] = { name = "Runic Power", short = "Runic", color = { .24, .86, .95 } },
     },
     filters = HUD.soloFilters,
     targetFilters = {"All", "Skull", "Marked"},
@@ -56,6 +65,7 @@ local C = {
         targets = 6, survival = 7, utility = 8, procs = 9, type = 10,
         absorbs = 11, overheal = 12, overhealing = 12, debuffs = 13,
         cooldowns = 14, cds = 14, avoidable = 15, enemyspells = 15, threat = 16,
+        resources = 17, mana = 17, power = 17,
     },
     -- Maps HUD.secondViews index -> { metricIndex, page }
     secondMap = {
@@ -71,6 +81,7 @@ local C = {
         { 14, "Live" },
         { 15, "Live" },
         { 16, "Live" },
+        { 17, "Live" },
     },
     reportTargets = {
         { label = "Copy for Discord", value = "DISCORD" },
@@ -994,7 +1005,7 @@ function U.Tooltip(b)
                 t:AddDoubleLine("Procs", "Unknown")
                 t:AddLine("No activation recorded. Ticks don't count.", .68, .82, 1, true)
             end
-        elseif data.id then
+        elseif data.id and view.report ~= "resources" then
             local label = type(data.id) == "number" and (data.kind .. "  #" .. data.id) or "Environment"
             t:AddDoubleLine(label, fmt("%.1f%% of %s", data.share or 0, view.heal and "healing" or "damage"))
             local school = not view.heal and U.DamageSchool(data.school)
@@ -1007,6 +1018,12 @@ function U.Tooltip(b)
             end
             if data.absorbs and data.absorbs > 0 then
                 t:AddDoubleLine("Absorbed (shields)", Comma(data.absorbs), 1, 1, 1, .45, .86, .95)
+            end
+        elseif view.report == "resources" and data.iconId then
+            local desc = U.SpellDescription(data.iconId)
+            if desc and desc ~= "" then
+                t:AddLine(desc, .92, .94, .98, true)
+                t:AddLine(" ")
             end
         end
         if data.raw then
@@ -1597,6 +1614,191 @@ function R.threat(w, list)
     return fmt("%s · %d %s", tName, #list, #list == 1 and "unit" or "units"), list[1] and list[1].value or 0
 end
 
+function R.resources(w, list, m, part, _, sec)
+    local res = part and part.resources
+    if not res or not res.actors then
+        w.headTip = "Mana, Rage, Energy, Runic Power and Focus gained by player and spell"
+        return "No resource gains recorded", 1
+    end
+    local PT = Meter.POWER_TYPES or C.powerTypes
+    local function PowerInfo(pType)
+        return PT[pType] or { name = "Power " .. tostring(pType), short = "P" .. tostring(pType), color = { .55, .78, .92 } }
+    end
+    local function SpellName(sid)
+        if m and m.spells and m.spells[sid] and m.spells[sid].name then return m.spells[sid].name end
+        if type(sid) == "number" and GetSpellInfo then
+            local n = GetSpellInfo(sid)
+            if n then return n end
+        end
+        return tostring(sid)
+    end
+    local dur = (sec and sec > 0) and sec or 0
+    local function RateText(val)
+        return dur > 0 and (U.Short(val / dur) .. "/s") or "0/s"
+    end
+    local function SortPowerEntries(byPower)
+        local arr = {}
+        for pType, pd in pairs(byPower or {}) do
+            local amt = type(pd) == "table" and (pd.total or 0) or (tonumber(pd) or 0)
+            if amt > 0 then
+                arr[#arr + 1] = { pType = pType, amt = amt, data = type(pd) == "table" and pd or nil }
+            end
+        end
+        table.sort(arr, function(a, b)
+            if a.amt ~= b.amt then return a.amt > b.amt end
+            return tostring(a.pType) < tostring(b.pType)
+        end)
+        return arr
+    end
+    local function PowerFooter(byPower, totalAmt)
+        local sorted = SortPowerEntries(byPower)
+        if #sorted == 0 then
+            return fmt("Total %s · %s", U.Short(totalAmt or 0), RateText(totalAmt or 0))
+        end
+        local parts = {}
+        for i = 1, #sorted do
+            local pe = sorted[i]
+            parts[i] = PowerInfo(pe.pType).short .. " " .. U.Short(pe.amt)
+        end
+        return table.concat(parts, " · ")
+    end
+
+    if w.actor then
+        local src = m and m.sources and m.sources[w.actor]
+        local actorName = (src and src.name) or tostring(w.actor)
+        local act = res.actors[w.actor]
+        if not act or not act.byPower then
+            w.headTip = "Resource gains by spell · Right-click to go back"
+            return "No resource gains for " .. actorName, 1, actorName
+        end
+        local powerCount = 0
+        local actTotal = act.total or 0
+        local flat = {}
+        for pType, pd in pairs(act.byPower) do
+            local pTotal = pd and pd.total or 0
+            if pTotal > 0 then
+                powerCount = powerCount + 1
+                if (act.total or 0) == 0 then actTotal = actTotal + pTotal end
+                local pInfo = PowerInfo(pType)
+                for sid, sp in pairs(pd.spells or {}) do
+                    local amt = sp and sp.amt or 0
+                    if amt > 0 then
+                        flat[#flat + 1] = {
+                            pType = pType,
+                            pInfo = pInfo,
+                            pTotal = pTotal,
+                            sid = sid,
+                            sName = SpellName(sid),
+                            amt = amt,
+                            ticks = sp.ticks or 0,
+                            max = sp.max or 0,
+                            from = sp.from,
+                        }
+                    end
+                end
+            end
+        end
+        table.sort(flat, function(a, b)
+            if a.amt ~= b.amt then return a.amt > b.amt end
+            if a.sName ~= b.sName then return a.sName < b.sName end
+            return tostring(a.pType) < tostring(b.pType)
+        end)
+        local multiPower = powerCount > 1
+        for i = 1, #flat do
+            local e = flat[i]
+            local caption = multiPower and (e.sName .. " · " .. e.pInfo.short) or e.sName
+            local pct = e.pTotal > 0 and (e.amt * 100 / e.pTotal) or 0
+            local d = U.Entry(list, e.sName, U.Short(e.amt), RateText(e.amt))
+            d.caption = caption
+            d.color = e.pInfo.color
+            d.iconId = type(e.sid) == "number" and e.sid or nil
+            d.id = e.sid
+            d.value = multiPower and pct or e.amt
+            d.share = pct
+            local lines = {
+                fmt("%s · %s (%s · %.1f%% of %s)", e.pInfo.name, U.Short(e.amt), RateText(e.amt), pct, e.pInfo.name),
+            }
+            if e.ticks > 0 then
+                lines[#lines + 1] = fmt("Procs: %dx · Avg: %s · Max: %s", e.ticks, U.Short(e.amt / e.ticks), U.Short(e.max))
+            elseif e.max > 0 then
+                lines[#lines + 1] = fmt("Max: %s", U.Short(e.max))
+            end
+            if e.from and e.from ~= "" then
+                lines[#lines + 1] = "From: " .. e.from
+            end
+            lines[#lines + 1] = "Right-click to go back"
+            d.hint = table.concat(lines, "\n")
+        end
+        w.headTip = "Resource gains by spell · Click a row or right-click to go back"
+        return PowerFooter(act.byPower, actTotal), multiPower and 100 or (list[1] and list[1].value or 1), actorName
+    end
+
+    local totalAll = res.total or 0
+    if totalAll <= 0 then
+        for _, act in pairs(res.actors) do
+            local actTotal = act and act.total or 0
+            if actTotal <= 0 and act and act.byPower then
+                for _, pd in pairs(act.byPower) do
+                    actTotal = actTotal + (pd and pd.total or 0)
+                end
+            end
+            totalAll = totalAll + actTotal
+        end
+    end
+    for key, act in pairs(res.actors) do
+        local actTotal = act and act.total or 0
+        if actTotal <= 0 and act and act.byPower then
+            for _, pd in pairs(act.byPower) do
+                actTotal = actTotal + (pd and pd.total or 0)
+            end
+        end
+        if actTotal > 0 then
+            local src = m and m.sources and m.sources[key]
+            local srcName = (src and src.name) or tostring(key)
+            local srcClass = src and src.classToken
+            local pList = SortPowerEntries(act.byPower)
+            local shorts, tipLines = {}, {}
+            for i = 1, #pList do
+                local pe = pList[i]
+                local pInfo = PowerInfo(pe.pType)
+                shorts[#shorts + 1] = pInfo.short
+                tipLines[#tipLines + 1] = fmt("%s: %s (%s)", pInfo.name, U.Short(pe.amt), RateText(pe.amt))
+                local spList = {}
+                for sid, sp in pairs(pe.data and pe.data.spells or {}) do
+                    local amt = sp and sp.amt or 0
+                    if amt > 0 then
+                        spList[#spList + 1] = { name = SpellName(sid), amt = amt, ticks = sp.ticks or 0 }
+                    end
+                end
+                table.sort(spList, function(a, b)
+                    if a.amt ~= b.amt then return a.amt > b.amt end
+                    return a.name < b.name
+                end)
+                for j = 1, math.min(5, #spList) do
+                    local sp = spList[j]
+                    local pct = pe.amt > 0 and (sp.amt * 100 / pe.amt) or 0
+                    local tickTxt = sp.ticks > 0 and fmt(", %dx", sp.ticks) or ""
+                    tipLines[#tipLines + 1] = fmt("  %s: %s (%.0f%%%s)", sp.name, U.Short(sp.amt), pct, tickTxt)
+                end
+            end
+            if not U.IsClickThrough(w, S.cfg) then
+                tipLines[#tipLines + 1] = "Click to inspect spells"
+            end
+            local label = #shorts > 0 and (srcName .. " · " .. table.concat(shorts, ", ")) or srcName
+            local d = U.Entry(list, srcName, U.Short(actTotal), RateText(actTotal))
+            d.key = key
+            d.caption = label
+            d.class = srcClass
+            d.value = actTotal
+            d.share = totalAll > 0 and (actTotal * 100 / totalAll) or 0
+            d.hint = table.concat(tipLines, "\n")
+        end
+    end
+    table.sort(list, U.Descending)
+    w.headTip = "Resource gains by player · Click a player to inspect spells"
+    return PowerFooter(res.byPower, totalAll), list[1] and list[1].value or 1
+end
+
 function R.DeathRows(w, list, rec)
     local m = rec and rec.meter
     local pal = S.palette
@@ -1935,8 +2137,13 @@ function Meter.BuildReportLines(winState, maxLines, forDiscord)
     if w.page ~= "Live" then viewLabel = w.page end
     local modeTag = (view.field ~= "buffs" and cfg.meterActiveTime ~= false) and "Active" or "Seg"
     local lines = {}
-    lines[1] = fmt("Trashed — %s: %s (%.2fs%s)", viewLabel, headerZone, sec,
-        (forDiscord and (w.page == "Live" and not view.report and not view.buffs) and (" · " .. modeTag)) or "")
+    if view.report == "resources" and w.actor then
+        local srcName = (m and m.sources and m.sources[w.actor] and m.sources[w.actor].name) or tostring(w.actor)
+        lines[1] = fmt("Trashed · %s (%s): %s (%.2fs)", viewLabel, U.StripEscapes(srcName), headerZone, sec)
+    else
+        lines[1] = fmt("Trashed — %s: %s (%.2fs%s)", viewLabel, headerZone, sec,
+            (forDiscord and (w.page == "Live" and not view.report and not view.buffs) and (" · " .. modeTag)) or "")
+    end
     if m and w.page == "Live" and not view.report and not view.buffs then
         local field = U.UseRaidTaken(w, part) and "takenBy" or view.field
         local rows, total = Meter.Rows(m, part, w.actor, cfg.meterSplitPets, metric, w.filter, field)
@@ -2578,7 +2785,19 @@ function W.Navigate(w, tab)
         ns.ClosePicker(w.frame)
         if not S.timeline then S.timeline = ns.CreateTrashedTimeline(U.Short, U.DamageSchool) end
         if S.timeline:IsShown() then S.timeline:Hide()
-        else S.timeline:Refresh(U.Current(w), w.segment, S.palette, S.cfg.meterRaw, S.face, S.boldFace, S.flags); S.timeline:Show() end
+        else
+            local curRec = U.Current(w)
+            local wantTab = 1
+            if w.view then
+                if w.view.report == "resources" then wantTab = 5
+                elseif w.view.field == "taken" then wantTab = 2
+                elseif w.view.field == "healing" then wantTab = 3
+                elseif w.view.field == "received" then wantTab = 4
+                end
+            end
+            S.timeline:Refresh(curRec, w.segment, S.palette, S.cfg.meterRaw, S.face, S.boldFace, S.flags, nil, wantTab)
+            S.timeline:Show()
+        end
         return
     end
     if tab == "Boss diff" then w.focusBoss, w.diffStat = w.segment, 1 end
@@ -3667,6 +3886,10 @@ end
 function W.BarColor(w, d, r, display)
     local p, cfg = S.palette, S.cfg
     if d.tint then return d.tint[1], d.tint[2], d.tint[3], .34 end
+    if d.color then
+        local cr, cg, cb = d.color[1], d.color[2], d.color[3]
+        return cr, cg, cb, .86 - .54 * (.25 * cr + .65 * cg + .10 * cb)
+    end
     local view = display or w.view
     local c = not (view and view.heal) and cfg.meterSchoolColors and U.DamageSchool(d.school)
     if not c and cfg.meterClassColors then
@@ -3749,7 +3972,7 @@ function W.DrawRows(w, list, n, start, r, display, peak, smooth)
             local value = d.value or d.amount
             U.Show(b.stripe, (cfg.meterBarStyle == 3 or peak == 0) and i % 2 == 0)
             if peak > 0 and value and value > 0 then
-                local same = smooth and prev and prev.name == d.name and prev.key == d.key and prev.id == d.id
+                local same = smooth and prev and prev.name == d.name and prev.key == d.key and prev.id == d.id and prev.caption == d.caption
                 W.SetBar(w, b, (fw - 8) * value / peak, same)
                 if w.barTex and w.barTex ~= ns.WHITE then b.bar:SetVertexColor(W.BarColor(w, d, r, display))
                 else b.bar:SetTexture(W.BarColor(w, d, r, display)) end
@@ -3887,7 +4110,7 @@ function W.RenderData(w, r, m, part, list, cfg, p)
         head = w.page == "Pulls" and "Pulls" or "Boss damage taken"
         empty = w.page == "Pulls" and "No recorded pulls" or "No identified boss targets"
         if view.buffs then left, right = "Buffs", "Combat" end
-        if view.report then head, left, right = "Choose a pull", "Damage", "Combat" end
+        if view.report then head, left, right = "Choose a pull", view.report == "resources" and "Gained" or "Damage", "Combat" end
         if m then
             for i = #m.pulls, 1, -1 do
                 local pull = m.pulls[i]
@@ -3897,7 +4120,9 @@ function W.RenderData(w, r, m, part, list, cfg, p)
                         local d = U.Entry(list, pull.number .. "  " .. pull.name)
                         d.part = pull
                         if pull.best then d.caption = d.name .. "  [PB]" end
-                        if view.report then d.left, d.right = U.Short(pull[metric]), fmt("%.2fs", U.Time(w, r, pull))
+                        if view.report then
+                            local val = view.report == "resources" and (pull.resources and pull.resources.total or 0) or pull[metric]
+                            d.left, d.right = U.Short(val), fmt("%.2fs", U.Time(w, r, pull))
                         elseif view.buffs then U.BuffSummary(d, pull, U.Time(w, r, pull))
                         else
                             d.raw, d.effective = data.raw, data.effective
@@ -4120,10 +4345,10 @@ function W.Render(w)
         category, f.category.tip = C.targetFilters[w.targetFilter or 1], "Cycle All, Skull and Marked targets."
     elseif w.actor and not (U.UseRaidTaken(w, part)) and not w.view.report then
         category, f.category.tip = w.filter or "All", "Cycle All, Echo, Affix, Native and Other. Shares always use all abilities."
-    elseif w.id == 1 and w.page == "Live" and m and m.timeline and not w.view.report and not w.view.buffs
+    elseif w.id == 1 and w.page == "Live" and m and m.timeline and (not w.view.report or w.view.report == "resources") and not w.view.buffs
         and (not w.segment or w.segment.timelineStart or w.segment.bossStart or not w.segment.parts) then
         f.category.graph = true
-        category, f.category.tip = "Timeline", "Inspect damage, healing and procs on bosses and training dummies."
+        category, f.category.tip = "Timeline", w.view.report == "resources" and "Inspect resource gains over time on bosses and training dummies." or "Inspect damage, healing and procs on bosses and training dummies."
     end
     local wv = w.view
     local pbActive = w.page == "Live" and (not wv or (not wv.field and not wv.buffs and not wv.report))
@@ -4314,6 +4539,9 @@ function Meter.Apply(settings, enabled)
     if S.win1 then ns.ClosePicker(S.win1.frame) end
     if S.win2 then ns.ClosePicker(S.win2.frame) end
     if S.hover then U.Leave(S.hover) end
+    if HUD.MigrateDefaults and ns.db and ns.db.ebonholdCfg then
+        HUD.MigrateDefaults(ns.db.ebonholdCfg)
+    end
     S.cfg = ns.TrashedProfiles.Current()
     S.preview = S.cfg ~= ns.db.ebonholdCfg
     local default = HUD.DefaultView(ns.db.ebonholdCfg)

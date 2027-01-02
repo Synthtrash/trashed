@@ -33,6 +33,9 @@ jobs:
       - name: Run Locale & frFR LuaJIT tests
         run: luajit tests/locale_test.lua
 
+      - name: Run Resource Gains LuaJIT tests
+        run: luajit tests/resource_test.lua
+
       - name: Test release packaging (without publishing)
         env:
           OUT_DIR: ${{ runner.temp }}/dist

@@ -126,6 +126,33 @@ local kind, triggerName, isPeriodic, triggerSpellId = TrashedAPI.ClassifySpell(s
         },
     },
 
+    -- Local player's own combat resource gains (excluding pets), keyed by numeric WoW powerType (nil if no gains recorded)
+    -- Power type keys: 0 = Mana, 1 = Rage, 2 = Focus, 3 = Energy, 5 = Runes, 6 = Runic Power
+    resources = {
+        total = 18450,
+        byPower = {
+            [0] = {
+                name    = "Mana",
+                total   = 18450,
+                perSec  = 433,            -- total / duration
+                ticks   = 42,
+                maxGain = 1450,
+                spells = {
+                    [57669] = {
+                        id      = 57669,
+                        name    = "Replenishment",
+                        total   = 12400,
+                        share   = 0.672,  -- fraction of this powerType total (0..1)
+                        perSec  = 291,    -- total / duration
+                        ticks   = 28,
+                        maxGain = 480,
+                        from    = "Ally", -- nil for self-cast gains, ally's name for a single external caster, or "Multiple" if multiple sources granted that spell
+                    },
+                },
+            },
+        },
+    },
+
     -- Active build snapshot captured by Trashed (nil if unavailable)
     build = {
         classToken      = "SHAMAN",

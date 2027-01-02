@@ -31,12 +31,14 @@ for i, preset in ipairs(presets) do items[i] = {label = preset[1], value = prese
 
 function Profiles.Presets() return items end
 
-local function CopyLook(target, source, includeProfile)
+local function CopyLook(target, source, includeProfile, preserveMissing)
     for _, group in ipairs(ns.TrashedSettings.groups) do
         if group.visual or includeProfile then
             for _, option in ipairs(group.controls) do
                 if group.visual or option.profile then
-                    target[option.key] = ns.Normalize(option, source[option.key])
+                    if not (preserveMissing and source[option.key] == nil and target[option.key] ~= nil) then
+                        target[option.key] = ns.Normalize(option, source[option.key])
+                    end
                 end
             end
         end
@@ -76,8 +78,8 @@ function Profiles.Finish(accept)
     Refresh()
 end
 
-local function Apply(look, includeProfile)
-    CopyLook(Profiles.Current(), look, includeProfile)
+local function Apply(look, includeProfile, preserveMissing)
+    CopyLook(Profiles.Current(), look, includeProfile, preserveMissing)
     Refresh()
 end
 
@@ -124,7 +126,7 @@ function Profiles.Load(name)
     local store = Store()
     local look = store and store[name]
     if type(look) ~= "table" then return false, "Choose a saved profile first." end
-    Apply(look, true)
+    Apply(look, true, true)
     return true, (draft and "Previewing " or "Loaded ") .. name .. "."
 end
 

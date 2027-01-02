@@ -33,6 +33,9 @@ driver:SetScript("OnEvent", function(self, event)
         ns.db = TrashedDB
         ns.db.ebonhold, ns.db.pixelSnap = true, true
         if type(ns.db.ebonholdCfg) ~= "table" then ns.db.ebonholdCfg = {} end
+        if ns.TrashedSettings and ns.TrashedSettings.MigrateDefaults then
+            ns.TrashedSettings.MigrateDefaults(ns.db.ebonholdCfg)
+        end
         ns.FillSettings(ns.db.ebonholdCfg, ns.TrashedSettings.groups)
         ns.RequestEbonhold()
         self:RegisterEvent("DISPLAY_SIZE_CHANGED")
