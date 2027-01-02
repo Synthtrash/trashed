@@ -199,7 +199,7 @@ function T.MajorCDList(label, cache)
     local found = false
     for part in string.gmatch(label, "[^,]+") do
         local name = part:gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+x%d+$", "")
-        if MAJOR_CD_NAMES[name:lower()] then
+        if (ns.Locale and ns.Locale.IsMajorCD(nil, name)) or MAJOR_CD_NAMES[name:lower()] then
             if not found then found = {} end
             found[#found + 1] = name
         end
@@ -557,7 +557,7 @@ function T.MajorCDWindows(f)
         local windows = {}
         for id, spans in pairs(spansMap) do
             local name = T.AuraName(m, f.part, "buff", id, namesMap)
-            if name and MAJOR_CD_NAMES[name:lower()] and type(spans) == "table" then
+            if ((ns.Locale and ns.Locale.IsMajorCD(id, name)) or (name and MAJOR_CD_NAMES[name:lower()])) and type(spans) == "table" then
                 for i = 1, #spans - 1, 2 do
                     local s, e = spans[i], spans[i + 1]
                     if s and e and e > s then
@@ -570,7 +570,18 @@ function T.MajorCDWindows(f)
             if a.startT ~= b.startT then return a.startT < b.startT end
             return a.name < b.name
         end)
-        f.majorCDs = #windows > 0 and windows or nil
+        local merged, lastByName = {}, {}
+        for i = 1, #windows do
+            local w = windows[i]
+            local prev = lastByName[w.name]
+            if prev and w.startT <= prev.endT + 0.25 then
+                if w.endT > prev.endT then prev.endT = w.endT end
+            else
+                merged[#merged + 1] = w
+                lastByName[w.name] = w
+            end
+        end
+        f.majorCDs = #merged > 0 and merged or nil
         return
     end
     local trace = m and m.trace

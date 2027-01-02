@@ -6,15 +6,31 @@ ns.Bosses = Bosses
 
 local function NormalizeName(s)
     if type(s) ~= "string" then return "" end
+    if ns.Locale and ns.Locale.Fold then
+        return ns.Locale.Fold(s)
+    end
     return s:lower():gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
 end
 
 -- Read-only lookup against ProjectEbonhold.Journal / JournalData
-local function FindJournalInstance(zoneName, isRaidHint)
+local function FindJournalInstance(zoneName, isRaidHint, mapIdHint)
     local eh = _G.ProjectEbonhold
     if type(eh) ~= "table" then return nil end
     local want = NormalizeName(zoneName)
-    if want == "" then return nil end
+    local wantMap = nil
+    if type(mapIdHint) == "number" then
+        wantMap = mapIdHint
+    elseif ns.Locale and ns.Locale.ResolveMapId then
+        wantMap = ns.Locale.ResolveMapId(zoneName)
+    end
+    if want == "" and not wantMap then return nil end
+    local canonWant = nil
+    if wantMap and ns.Locale and ns.Locale.MapCanonicalName then
+        local canonRaw = ns.Locale.MapCanonicalName(wantMap)
+        if type(canonRaw) == "string" and canonRaw ~= "" then
+            canonWant = NormalizeName(canonRaw)
+        end
+    end
 
     local lists = {}
     if type(eh.Journal) == "table" and type(eh.Journal.INSTANCES) == "table" and #eh.Journal.INSTANCES > 0 then
@@ -28,19 +44,26 @@ local function FindJournalInstance(zoneName, isRaidHint)
         end
     end
 
-    local partial = nil
+    local exact, partial = nil, nil
     for _, group in ipairs(lists) do
         for _, inst in ipairs(group.items) do
             if type(inst) == "table" and type(inst.name) == "string" then
                 local norm = NormalizeName(inst.name)
-                if norm == want then
+                if wantMap and inst.map == wantMap then
                     return {
                         name = inst.name,
                         isRaid = (inst.isRaid == true) or group.defaultRaid or (isRaidHint == true),
                         map = inst.map,
                         bosses = type(inst.bosses) == "table" and inst.bosses or {},
                     }
-                elseif not partial and (#norm >= 5 and (want:find(norm, 1, true) or norm:find(want, 1, true))) then
+                elseif not exact and ((want ~= "" and norm == want) or (canonWant and norm == canonWant)) then
+                    exact = {
+                        name = inst.name,
+                        isRaid = (inst.isRaid == true) or group.defaultRaid or (isRaidHint == true),
+                        map = inst.map,
+                        bosses = type(inst.bosses) == "table" and inst.bosses or {},
+                    }
+                elseif not partial and #norm >= 5 and ((want ~= "" and (want:find(norm, 1, true) or norm:find(want, 1, true))) or (canonWant and (canonWant:find(norm, 1, true) or norm:find(canonWant, 1, true)))) then
                     partial = {
                         name = inst.name,
                         isRaid = (inst.isRaid == true) or group.defaultRaid or (isRaidHint == true),
@@ -51,12 +74,15 @@ local function FindJournalInstance(zoneName, isRaidHint)
             end
         end
     end
-    return partial
+    return exact or partial
 end
 
 -- Split multi-boss encounter names like "Skarvald & Dalronn" into normalized parts.
 -- Preserve single-boss "Title, Subtitle" names unless paired with " and ".
 local function SplitBossParts(bossName)
+    if ns.Locale and ns.Locale.SplitConjunctions then
+        return ns.Locale.SplitConjunctions(bossName)
+    end
     local parts = {}
     local norm = NormalizeName(bossName)
     if norm == "" then return parts end
@@ -77,7 +103,8 @@ end
 
 local function CanonBossName(s)
     if type(s) ~= "string" then return "" end
-    return s:lower():gsub("[^%a]", "")
+    local folded = (ns.Locale and ns.Locale.Fold and ns.Locale.Fold(s)) or s:lower()
+    return folded:gsub("[^%a]", "")
 end
 
 -- Optimal string alignment distance (catches JournalData typos like Ghaz'rilla vs Gahz'rilla)
@@ -230,23 +257,46 @@ local FALLBACK_RAIDS = {
     },
 }
 
-local function FindFallbackRaid(zoneName)
+local function FindFallbackRaid(zoneName, mapIdHint)
     local want = NormalizeName(zoneName)
-    if want == "" then return nil end
-    local list = FALLBACK_RAIDS[want]
-    local matchedName = want
-    if not list and #want >= 5 then
-        for name, bosses in pairs(FALLBACK_RAIDS) do
-            if #name >= 5 and (want:find(name, 1, true) or name:find(want, 1, true)) then
-                list, matchedName = bosses, name
-                break
+    local wantMap = nil
+    if type(mapIdHint) == "number" then
+        wantMap = mapIdHint
+    elseif want ~= "" and ns.Locale and ns.Locale.ResolveMapId then
+        wantMap = ns.Locale.ResolveMapId(want)
+    end
+    local canonWant = nil
+    if wantMap and ns.Locale and ns.Locale.MapCanonicalName then
+        local canonRaw = ns.Locale.MapCanonicalName(wantMap)
+        if type(canonRaw) == "string" and canonRaw ~= "" then
+            canonWant = NormalizeName(canonRaw)
+        end
+    end
+    if want == "" and not canonWant then return nil end
+    local list, matchedName = nil, want
+    if want ~= "" and FALLBACK_RAIDS[want] then
+        list, matchedName = FALLBACK_RAIDS[want], want
+    elseif canonWant and FALLBACK_RAIDS[canonWant] then
+        list, matchedName = FALLBACK_RAIDS[canonWant], canonWant
+    end
+    if not list then
+        local probes = {}
+        if #want >= 5 then probes[#probes + 1] = want end
+        if canonWant and #canonWant >= 5 and canonWant ~= want then probes[#probes + 1] = canonWant end
+        for _, probe in ipairs(probes) do
+            for name, bosses in pairs(FALLBACK_RAIDS) do
+                if #name >= 5 and (probe:find(name, 1, true) or name:find(probe, 1, true)) then
+                    list, matchedName = bosses, name
+                    break
+                end
             end
+            if list then break end
         end
     end
     if not list then return nil end
     local bosses = {}
     for i, b in ipairs(list) do bosses[i] = { name = b } end
-    return { name = matchedName, isRaid = true, bosses = bosses }
+    return { name = matchedName, isRaid = true, map = wantMap, bosses = bosses }
 end
 
 -- The journal lists some Violet Hold prisoners by event slot instead of NPC name.
@@ -257,40 +307,102 @@ local PRISONERS = {
     ichoron = true,
     xevozz = true,
     ["zuramat the obliterator"] = true,
+    ["zuramat l'obliterateur"] = true,
 }
+local function MatchJournalBoss(inst, norm, canon)
+    if norm == "" and canon == "" then return nil, nil end
+    for _, boss in ipairs(inst.bosses) do
+        local label = NormalizeName(boss.name)
+        if BossNameMatches(norm, canon, label, true) then return boss.name, label end
+        local alias = BOSS_ENCOUNTER_ALIASES[label]
+        local parts = alias and (alias.members or alias.any or alias.all) or SplitBossParts(label)
+        if alias or #parts > 1 then
+            for _, part in ipairs(parts) do
+                if BossNameMatches(norm, canon, part) then return boss.name, label end
+            end
+        end
+    end
+    return nil, nil
+end
+
 function Bosses.MeterBoss(rec, name, guid)
     if rec.kind ~= "dungeon" and rec.kind ~= "raid" and rec.kind ~= "trial" then return end
+    if guid and ns.Locale and ns.Locale.BossByGuid then
+        local info, npcId = ns.Locale.BossByGuid(guid)
+        if info then
+            if rec and not rec.mapId and info.map then rec.mapId = info.map end
+            local loc = ns.Locale.ActiveLocale()
+            local isEn = (loc == "enUS" or loc == "enGB")
+            local display
+            if isEn then
+                local inst = FindJournalInstance(rec.zone, rec.kind == "raid", info.map)
+                if not (inst and #inst.bosses > 0) then
+                    inst = FindFallbackRaid(rec.zone, info.map)
+                end
+                if inst and #inst.bosses > 0 then
+                    if type(name) == "string" and name ~= "" then
+                        display = MatchJournalBoss(inst, NormalizeName(name), CanonBossName(name))
+                    end
+                    if not display and type(info.canon) == "string" and info.canon ~= "" then
+                        display = MatchJournalBoss(inst, NormalizeName(info.canon), CanonBossName(info.canon))
+                    end
+                end
+            end
+            if not display then
+                if info.multi then
+                    display = ns.Locale.EncounterDisplayName(info.enc, info.canon, info.map)
+                elseif type(name) == "string" and name ~= "" then
+                    display = name
+                else
+                    display = info.canon
+                end
+            end
+            return display, true, info.enc, npcId
+        end
+    end
+    local mapId = (rec and rec.mapId) or nil
+    if not mapId and ns.Locale and ns.Locale.ResolveMapId then
+        mapId = ns.Locale.ResolveMapId(rec and rec.zone)
+    end
+    if guid and rec and not rec.mapId and mapId then rec.mapId = mapId end
     local norm, canon = NormalizeName(name), CanonBossName(name)
-    local inst = FindJournalInstance(rec.zone, rec.kind == "raid")
+    local inst = FindJournalInstance(rec.zone, rec.kind == "raid", mapId)
     if not (inst and #inst.bosses > 0) then
-        inst = FindFallbackRaid(rec.zone)
+        inst = FindFallbackRaid(rec.zone, mapId)
     end
     if inst and #inst.bosses > 0 then
         if inst.map == 608 and PRISONERS[norm] then return name, true end
-        for _, boss in ipairs(inst.bosses) do
-            local label = NormalizeName(boss.name)
-            if BossNameMatches(norm, canon, label, true) then return boss.name, true end
-            local alias = BOSS_ENCOUNTER_ALIASES[label]
-            local parts = alias and (alias.members or alias.any or alias.all) or SplitBossParts(label)
-            if alias or #parts > 1 then
-                for _, part in ipairs(parts) do
-                    if BossNameMatches(norm, canon, part) then return boss.name, true end
-                end
-            end
-        end
+        local matched, label = MatchJournalBoss(inst, norm, canon)
+        if matched then return matched, true, label, nil end
         -- Scaled trash can have a skull too. A populated journal takes precedence.
-        return nil, true
+        if guid and UnitGUID and UnitClassification and UnitGUID("target") == guid and UnitClassification("target") == "worldboss" then
+            return name, true
+        end
+        local isEnglish = (not ns.Locale) or (ns.Locale.ActiveLocale() == "enUS") or (ns.Locale.ActiveLocale() == "enGB")
+        if isEnglish or not guid then return nil, true end
+        return nil, false
     end
     -- Without a journal, keep an already identified historical boss (no GUID).
-    if not guid or (UnitGUID and UnitGUID("target") == guid and UnitClassification("target") == "worldboss") then return name, true end
+    if not guid or (UnitGUID and UnitClassification and UnitGUID("target") == guid and UnitClassification("target") == "worldboss") then return name, true end
     return nil, false
 end
 
 -- A single dead member of a council is not a kill. Meter attempts are independent
 -- of the overlay's weekly lockouts and its dungeon-wide completion flags.
-function Bosses.MeterBossComplete(name, killed)
+function Bosses.MeterBossComplete(name, killed, encKey, mapId)
+    if ns.Locale and ns.Locale.EncounterCompleteByIds then
+        local byId = ns.Locale.EncounterCompleteByIds(encKey or name, killed, mapId)
+        if byId ~= nil then return byId end
+    end
     local label = NormalizeName(name)
     local alias = BOSS_ENCOUNTER_ALIASES[label]
+    if not alias and ns.Locale and ns.Locale.EncounterCanonicalKey then
+        local canonKey = ns.Locale.EncounterCanonicalKey(name)
+        if canonKey then
+            label = canonKey
+            alias = BOSS_ENCOUNTER_ALIASES[label]
+        end
+    end
     if alias and alias.any then
         for _, part in ipairs(alias.any) do
             for dead in pairs(killed) do

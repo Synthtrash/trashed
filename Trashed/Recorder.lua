@@ -84,10 +84,12 @@ local config, active, lastSnap = nil, false, nil
         [30823] = "Shamanistic Rage",
         [51533] = "Feral Spirit",
         [16166] = "Elemental Mastery",
+        [64701] = "Elemental Mastery",
         [26297] = "Berserking",
         [20572] = "Blood Fury",
         [33697] = "Blood Fury",
         [33702] = "Blood Fury",
+        [54758] = "Hyperspeed Acceleration",
         [12472] = "Icy Veins",
         [12042] = "Arcane Power",
         [11129] = "Combustion",
@@ -668,6 +670,9 @@ local config, active, lastSnap = nil, false, nil
 
     local function MatchKnownImbueText(txt)
         if type(txt) ~= "string" or txt == "" then return nil end
+        if ns.Locale and ns.Locale.MatchKnownImbueText then
+            return ns.Locale.MatchKnownImbueText(txt)
+        end
         local low = txt:lower()
         for _, entry in ipairs(KNOWN_IMBUES) do
             if low:find(entry.pat) then
@@ -695,20 +700,37 @@ local config, active, lastSnap = nil, false, nil
                 if canon then
                     return canon, rawClean
                 end
-                -- 2) Classic WoW 3.3.5a temporary enchant tooltip lines: "Windfury Weapon (58 min)" / "(45 sec)"
-                local lbl = txt:match("^(.+)%s+%((%d+%s+%a+)%)$")
-                if lbl and lbl ~= "" and not lbl:lower():find("^durability") then
-                    timedFallback = timedFallback or lbl
+                -- 2) Classic WoW 3.3.5a temporary enchant tooltip lines: "Windfury Weapon (58 min)" / "(58 min.)" / "(45 sec)"
+                local lbl, durText = txt:match("^(.+)%s+%((%d+%s+[^%d/%)]+)%)$")
+                if lbl and lbl ~= "" and durText then
+                    local dLow = durText:lower()
+                    if not dLow:find("%", 1, true) and not dLow:find("charge", 1, true) then
+                        local skip = false
+                        if ns.Locale and ns.Locale.IsItemNonImbueLine then
+                            skip = ns.Locale.IsItemNonImbueLine(lbl)
+                        else
+                            skip = lbl:lower():find("^durability") ~= nil
+                        end
+                        if not skip then
+                            timedFallback = timedFallback or lbl
+                        end
+                    end
                 end
                 -- 3) Bright-green temporary enchant line without timer (Ebonhold permanent/no-timer imbues)
                 if not greenFallback and fs.GetTextColor then
                     local okC, r, g, b = pcall(fs.GetTextColor, fs)
                     if okC and type(r) == "number" and type(g) == "number" and type(b) == "number"
                         and r <= 0.15 and g >= 0.88 and b <= 0.15 then
-                        local low = txt:lower()
-                        if not low:find("^equip:") and not low:find("^use:") and not low:find("^set:")
-                            and not low:find("^chance on hit:") and not low:find("^%+")
-                            and not low:find("^socket bonus:") and not low:find("^durability") then
+                        local skip = false
+                        if ns.Locale and ns.Locale.IsItemNonImbueLine then
+                            skip = ns.Locale.IsItemNonImbueLine(txt)
+                        else
+                            local low = txt:lower()
+                            skip = low:find("^equip:") or low:find("^use:") or low:find("^set:")
+                                or low:find("^chance on hit:") or low:find("^%+")
+                                or low:find("^socket bonus:") or low:find("^durability")
+                        end
+                        if not skip then
                             greenFallback = txt
                         end
                     end
@@ -2275,11 +2297,12 @@ local config, active, lastSnap = nil, false, nil
                 if not prevExp or expVal > prevExp then buffEnds[id] = expVal end
             end
             local low = name:lower()
-            if spellId == 53817 or low == "maelstrom weapon" then
+            local isMw = (spellId == 53817) or (low == "maelstrom weapon")
+            if isMw then
                 mwFound = tonumber(count) or 1
             end
-            local isBurst = (spellId and BURST_SPELL_IDS[spellId] ~= nil) or BURST_NAMES[low] == true
-            local isTempProc = isBurst or (type(duration) == "number" and duration > 0 and duration <= 60 and low ~= "maelstrom weapon")
+            local isBurst = (ns.Locale and ns.Locale.IsBurstSpell(spellId, name)) or (spellId and BURST_SPELL_IDS[spellId] ~= nil) or BURST_NAMES[low] == true
+            local isTempProc = isBurst or (type(duration) == "number" and duration > 0 and duration <= 60 and not isMw)
             if isTempProc or spellId == 1063021 or spellId == 201454 or spellId == 1063025 then
                 local stacksN = tonumber(count) or 0
                 activeBuffNames[#activeBuffNames + 1] = (stacksN > 1) and (name .. "x" .. stacksN) or name
@@ -2366,34 +2389,48 @@ local config, active, lastSnap = nil, false, nil
         local nowC = LogNowClock()
         local sh = rec.shaman
         local rsh = runtime.sh
-        for _, spellName in ipairs(SHAMAN_TRACKED_CDS) do
-            local ok, st, dur, en = pcall(GetSpellCooldown, spellName)
-            if ok and type(st) == "number" and type(dur) == "number" and en ~= 0 then
-                local prevReady = rsh.cdReadyAt[spellName]
-                if st == 0 or dur <= 1.5 then
-                    -- Cooldown reset to ready (e.g. proc/echo reset while previously on CD!)
-                    if prevReady and prevReady > (nowC + 0.15) then
-                        rsh.cdReadyAt[spellName] = nowC
-                        local cu = sh.cooldownUsage[spellName]
-                        if not cu then
-                            cu = { casts = 0, measuredCasts = 0, totalDelaySec = 0, maxDelaySec = 0, cdResets = 0, cdReductions = 0, samples = {} }
-                            sh.cooldownUsage[spellName] = cu
-                        end
-                        cu.cdResets = (cu.cdResets or 0) + 1
-                    end
-                elseif st > 0 and dur > 1.5 then
-                    local readyAt = st + dur
-                    if readyAt > nowC then
-                        if prevReady and readyAt < (prevReady - 0.15) then
-                            local cu = sh.cooldownUsage[spellName]
+        local useLocale = (ns.Locale and ns.Locale.SHAMAN_SPELLS) ~= nil
+        local list = useLocale and ns.Locale.SHAMAN_SPELLS or SHAMAN_TRACKED_CDS
+        for _, entry in ipairs(list) do
+            local canon, queryName
+            if useLocale then
+                if entry.tracked then
+                    canon = entry.canon
+                    queryName = ns.Locale.ShamanSpellLocalName(entry)
+                end
+            else
+                canon = entry
+                queryName = entry
+            end
+            if canon and queryName then
+                local ok, st, dur, en = pcall(GetSpellCooldown, queryName)
+                if ok and type(st) == "number" and type(dur) == "number" and en ~= 0 then
+                    local prevReady = rsh.cdReadyAt[canon]
+                    if st == 0 or dur <= 1.5 then
+                        -- Cooldown reset to ready (e.g. proc/echo reset while previously on CD!)
+                        if prevReady and prevReady > (nowC + 0.15) then
+                            rsh.cdReadyAt[canon] = nowC
+                            local cu = sh.cooldownUsage[canon]
                             if not cu then
                                 cu = { casts = 0, measuredCasts = 0, totalDelaySec = 0, maxDelaySec = 0, cdResets = 0, cdReductions = 0, samples = {} }
-                                sh.cooldownUsage[spellName] = cu
+                                sh.cooldownUsage[canon] = cu
                             end
-                            cu.cdReductions = (cu.cdReductions or 0) + 1
-                            rsh.cdReadyAt[spellName] = readyAt
-                        elseif not prevReady or readyAt > prevReady then
-                            rsh.cdReadyAt[spellName] = readyAt
+                            cu.cdResets = (cu.cdResets or 0) + 1
+                        end
+                    elseif st > 0 and dur > 1.5 then
+                        local readyAt = st + dur
+                        if readyAt > nowC then
+                            if prevReady and readyAt < (prevReady - 0.15) then
+                                local cu = sh.cooldownUsage[canon]
+                                if not cu then
+                                    cu = { casts = 0, measuredCasts = 0, totalDelaySec = 0, maxDelaySec = 0, cdResets = 0, cdReductions = 0, samples = {} }
+                                    sh.cooldownUsage[canon] = cu
+                                end
+                                cu.cdReductions = (cu.cdReductions or 0) + 1
+                                rsh.cdReadyAt[canon] = readyAt
+                            elseif not prevReady or readyAt > prevReady then
+                                rsh.cdReadyAt[canon] = readyAt
+                            end
                         end
                     end
                 end
@@ -2877,15 +2914,18 @@ local config, active, lastSnap = nil, false, nil
             if isAura then
                 if a9 == 49233 or a9 == 17364 or a9 == 201453 or a9 == 201454 then
                     relevant = true
+                elseif ns.Locale and (ns.Locale.IsShamanSpell("Flame Shock", a9, a10) or ns.Locale.IsShamanSpell("Stormstrike", a9, a10)) then
+                    relevant = true
                 elseif type(a10) == "string" then
                     local lowA = cleuCache.Lower(a10)
-                    relevant = (lowA == "flame shock" or lowA == "stormstrike" or lowA == "marked prey")
+                    relevant = (lowA == "marked prey") or (not ns.Locale and (lowA == "flame shock" or lowA == "stormstrike"))
                 end
             elseif deathEv then
                 relevant = dstGUID ~= nil and (rsh.wolvesByGuid[dstGUID] ~= nil or rsh.markedTargets[dstGUID] ~= nil
                     or (runtime.targetSpans and runtime.targetSpans[dstGUID] ~= nil))
             elseif subEvent == "SWING_DAMAGE" or subEvent == "SWING_MISSED" then
-                relevant = type(srcName) == "string" and cleuCache.Lower(srcName):find("spirit wolf", 1, true) ~= nil
+                relevant = (ns.Locale and ns.Locale.IsSpiritWolf(srcGUID, srcName))
+                    or (type(srcName) == "string" and cleuCache.Lower(srcName):find("spirit wolf", 1, true) ~= nil)
             end
             if not relevant then return end
         end
@@ -2896,7 +2936,9 @@ local config, active, lastSnap = nil, false, nil
         FlushPendingMwRefresh(false, ts)
 
         -- Track wolf GUID liveness & activity (also catch any wolf acting before summon was seen)
-        if not wolfRec and srcGUID and type(srcName) == "string" and cleuCache.Lower(srcName):find("spirit wolf", 1, true)
+        if not fromPlayer and not wolfRec and srcGUID
+            and ((ns.Locale and ns.Locale.IsSpiritWolf(srcGUID, srcName))
+                or (type(srcName) == "string" and cleuCache.Lower(srcName):find("spirit wolf", 1, true)))
             and (not srcFlags or HasFlag(srcFlags, 0x0001) or HasFlag(srcFlags, 0x1000)) then
             wolfRec = RegisterWolfGuid(srcGUID, srcName, relT, stamp, false)
         end
@@ -2934,12 +2976,20 @@ local config, active, lastSnap = nil, false, nil
         if subEvent == "SPELL_AURA_APPLIED" or subEvent == "SPELL_AURA_REFRESH" or subEvent == "SPELL_AURA_REMOVED" then
             local spellId, spellName = a9, a10
             local isFS = (spellId == 49233)
-            local isSS = (spellId == 17364)
+            local isSS = (not isFS) and (spellId == 17364)
             local low
             if not isFS and not isSS and spellId ~= 53817 and spellId ~= 1063021 and spellId ~= 1063071 and spellId ~= 201453 and spellId ~= 201454 then
-                low = cleuCache.Lower(spellName)
-                isFS = (low == "flame shock")
-                isSS = (low == "stormstrike")
+                if ns.Locale then
+                    isFS = ns.Locale.IsShamanSpell("Flame Shock", spellId, spellName)
+                    if not isFS then
+                        isSS = ns.Locale.IsShamanSpell("Stormstrike", spellId, spellName)
+                    end
+                end
+                if not isFS and not isSS then
+                    low = cleuCache.Lower(spellName)
+                    isFS = (low == "flame shock")
+                    isSS = (low == "stormstrike")
+                end
             end
             if isFS or isSS then
                 local key = isFS and "flameShock" or "stormstrike"
@@ -2980,7 +3030,7 @@ local config, active, lastSnap = nil, false, nil
                     sc.removes = sc.removes + 1
                     rsh.stormchargeStacks = 0
                 end
-            elseif playerGUID and dstGUID == playerGUID and (spellId == 1063071 or (low == "feral spirit" and subEvent == "SPELL_AURA_REFRESH")) then
+            elseif playerGUID and dstGUID == playerGUID and (spellId == 1063071 or (subEvent == "SPELL_AURA_REFRESH" and spellId ~= 201453 and spellId ~= 201454 and (low == "feral spirit" or (ns.Locale and ns.Locale.IsShamanSpell("Feral Spirit", spellId, spellName))))) then
                 if subEvent == "SPELL_AURA_REFRESH" then
                     sh.wolves.ghostPackExtensions = (sh.wolves.ghostPackExtensions or 0) + 1
                     for _, g in ipairs(GetActiveWolfGuids(relT)) do
@@ -3036,25 +3086,51 @@ local config, active, lastSnap = nil, false, nil
             end
         elseif subEvent == "SPELL_CAST_SUCCESS" and fromPlayer then
             local spellId, spellName = a9, a10
-            local low = cleuCache.Lower(spellName)
+            local low, canon
             rsh.lastCastSpellName = spellName
             rsh.lastCastSpellTs = ts
-            if spellId == 60103 or low == "lava lash" then
+            if spellId == 60103 then
                 rsh.lastLavaLashClock = nowC
-            elseif spellId == 49238 or low == "lightning bolt" then
+                canon = "Lava Lash"
+            elseif spellId == 49238 then
                 local lb = sh.lightningBolt
                 lb.casts = lb.casts + 1
                 if (rsh.mwStacks or 0) >= 5 then lb.castsAt5Stacks = lb.castsAt5Stacks + 1
                 else lb.castsUnder5Stacks = lb.castsUnder5Stacks + 1 end
-            elseif low == "windfury weapon" or low == "flametongue weapon" or low == "frostbrand weapon"
-                or low == "earthliving weapon" or low == "rockbiter weapon" then
-                local canon = MatchKnownImbueText(spellName)
-                if canon then
-                    if not rsh.lastCastImbues.mainHand then rsh.lastCastImbues.mainHand = canon
-                    else rsh.lastCastImbues.offHand = canon end
+            else
+                if spellId == 49233 then canon = "Flame Shock"
+                elseif spellId == 17364 then canon = "Stormstrike"
+                elseif spellId == 49231 then canon = "Earth Shock"
+                elseif spellId == 51533 then canon = "Feral Spirit"
+                elseif spellId == 30823 then canon = "Shamanistic Rage"
+                elseif spellId == 2894 then canon = "Fire Elemental Totem"
+                elseif spellId == 32182 then canon = "Heroism"
+                elseif spellId == 2825 then canon = "Bloodlust"
+                else
+                    low = cleuCache.Lower(spellName)
+                    if (ns.Locale and ns.Locale.IsShamanSpell("Lava Lash", spellId, spellName)) or low == "lava lash" then
+                        rsh.lastLavaLashClock = nowC
+                    elseif (ns.Locale and ns.Locale.IsShamanSpell("Lightning Bolt", spellId, spellName)) or low == "lightning bolt" then
+                        local lb = sh.lightningBolt
+                        lb.casts = lb.casts + 1
+                        if (rsh.mwStacks or 0) >= 5 then lb.castsAt5Stacks = lb.castsAt5Stacks + 1
+                        else lb.castsUnder5Stacks = lb.castsUnder5Stacks + 1 end
+                    else
+                        local imbueCanon = nil
+                        if ns.Locale and ns.Locale.ImbueFromSpell then
+                            imbueCanon = ns.Locale.ImbueFromSpell(spellId, spellName)
+                        elseif low == "windfury weapon" or low == "flametongue weapon" or low == "frostbrand weapon"
+                            or low == "earthliving weapon" or low == "rockbiter weapon" then
+                            imbueCanon = MatchKnownImbueText(spellName)
+                        end
+                        if imbueCanon then
+                            if not rsh.lastCastImbues.mainHand then rsh.lastCastImbues.mainHand = imbueCanon
+                            else rsh.lastCastImbues.offHand = imbueCanon end
+                        end
+                    end
+                    canon = (ns.Locale and ns.Locale.ShamanTrackedCanon(spellId, spellName)) or SHAMAN_TRACKED_CD_SET[low]
                 end
             end
-            local canon = SHAMAN_TRACKED_CD_SET[low]
             if canon then
                 local cu = sh.cooldownUsage[canon]
                 if not cu then
@@ -3078,7 +3154,8 @@ local config, active, lastSnap = nil, false, nil
             local spellId, spellName = a9, a10
             local lowS = cleuCache.Lower(spellName)
             local lowD = cleuCache.Lower(dstName)
-            if spellId == 51533 or lowS:find("feral spirit", 1, true) or lowD:find("spirit wolf", 1, true) then
+            if spellId == 51533 or (ns.Locale and (ns.Locale.IsShamanSpell("Feral Spirit", spellId, spellName) or ns.Locale.IsSpiritWolf(dstGUID, dstName)))
+                or lowS:find("feral spirit", 1, true) or lowD:find("spirit wolf", 1, true) then
                 RegisterWolfGuid(dstGUID, dstName, relT, stamp, true)
             end
         elseif (subEvent == "UNIT_DIED" or subEvent == "UNIT_DESTROYED") and dstGUID then
@@ -3148,13 +3225,11 @@ local config, active, lastSnap = nil, false, nil
                 -- Track Flametongue Attack (10444) for imbue corroboration
                 if spellId == 10444 or low == "flametongue attack" then
                     rsh.observedImbueProcs.flametongue = (rsh.observedImbueProcs.flametongue or 0) + 1
-                end
                 -- Track special melee strikes (Stormstrike / Rolling Thunder / Lava Lash)
-                if isDamage and (spellId == 32175 or spellId == 32176 or spellId == 1063087 or spellId == 1063088 or spellId == 60103) then
+                elseif isDamage and (spellId == 32175 or spellId == 32176 or spellId == 1063087 or spellId == 1063088 or spellId == 60103) then
                     sh.windfuryProcs.specialMeleeHits = sh.windfuryProcs.specialMeleeHits + 1
-                end
                 -- Skyfall (1063023)
-                if spellId == 1063023 or low == "skyfall" then
+                elseif spellId == 1063023 or low == "skyfall" then
                     local sk = sh.skyfall
                     if isDamage then
                         sk.hits = sk.hits + 1
@@ -3164,9 +3239,11 @@ local config, active, lastSnap = nil, false, nil
                     else
                         sk.misses = sk.misses + 1
                     end
-                end
                 -- Lightning Bolt (49238)
-                if spellId == 49238 or low == "lightning bolt" then
+                elseif spellId == 49238
+                    or (spellId ~= 25504 and spellId ~= 33750 and spellId ~= 60103 and spellId ~= 1063079 and spellId ~= 92006
+                        and spellId ~= 49233 and spellId ~= 49231 and spellId ~= 32175 and spellId ~= 32176
+                        and ((ns.Locale and ns.Locale.IsShamanSpell("Lightning Bolt", spellId, spellName)) or low == "lightning bolt")) then
                     local lb = sh.lightningBolt
                     if isDamage then
                         lb.hits = lb.hits + 1
@@ -3583,6 +3660,7 @@ local config, active, lastSnap = nil, false, nil
 
     local function IsTrialZoneName(zoneName)
         if type(zoneName) ~= "string" or zoneName == "" then return false end
+        if ns.Locale and ns.Locale.IsTrialMap(nil, zoneName) then return true end
         local low = zoneName:lower()
         for _, nm in pairs(TRIAL_NAMES) do
             if type(nm) == "string" and nm:lower() == low then return true end
@@ -3753,11 +3831,13 @@ local config, active, lastSnap = nil, false, nil
         previousPersistentBuild = build
         previousBuildSessionId = sessionCounter
 
+        local mapId = ns.Locale and ns.Locale.ResolveMapId(zoneName) or nil
         local rec = {
             id = sessionCounter,
             schemaVersion = 3,
             kind = kind,
             zone = zoneName or "Instance",
+            mapId = mapId,
             -- Top-level aliases kept for backwards compatibility; clientTime & serverFacts stay distinct!
             startedAtEpoch = nowE,
             startedAtIso = FormatIsoUtc(nowE),

@@ -8,7 +8,7 @@
 - **Player-only in v1:** Snapshots summarize the local player (including pets, totems, and guardians rolled up under the player, flagged via `isPet`).
 - **Read-only snapshots & crash isolation:** Every getter and callback receives a fresh copy of the snapshot table, and callbacks run inside `pcall`.
 - **Fire-all, consumer filters:** `PULL_ENDED` fires on every closed pull (including short one-shots and training dummies) so consumers apply their own duration, boss, dummy, solo, or Torment filters.
-- **Locale-independent keys:** Spells, Echoes, classes, and origins use numeric `spellId` keys and fixed English tokens (`"Echo"`, `"Affix"`, `"Native"`, `"Other"`, `"SHAMAN"`, `"raid"`).
+- **Locale-independent keys:** `Trashed` uses numeric IDs (`mapId`, `bossNpcId`, `bossNpcIds`, `spellId`, `triggerSpellId`) and canonical keys (`encounter`, `"Echo"`, `"Affix"`, `"Native"`, `"Other"`, `"SHAMAN"`, `"raid"`) as the source of truth so snapshots compare cleanly across client languages. Display labels (`name`, `zone`) reflect the local client language; `trigger` is localized via `GetSpellInfo(triggerSpellId)` when `triggerSpellId` is set, otherwise an English fallback label or origin `kind` (see below).
 
 ## Methods
 
@@ -33,8 +33,13 @@ local sess = TrashedAPI.GetLastSession()       -- latest finalized SessionSummar
 local list = TrashedAPI.GetSessions(limit)     -- newest-first array of SessionSummary tables
 
 -- Spell classification
-local kind, triggerName, isPeriodic = TrashedAPI.ClassifySpell(spellId, spellName)
+local kind, triggerName, isPeriodic, triggerSpellId = TrashedAPI.ClassifySpell(spellId, spellName)
 -- kind: "Echo" | "Affix" | "Native" | "Other"
+-- triggerName: localized spell name via GetSpellInfo(triggerSpellId) when triggerSpellId is set,
+--              an English fallback label when triggerSpellId is nil (e.g. "Killing blow"),
+--              origin kind ("Echo"/"Affix") for mapped child spells without an explicit parent entry,
+--              or nil for direct native spells
+-- triggerSpellId: numeric parent trigger spell ID if known, else nil
 ```
 
 ## Snapshot Schema (`PullSummary` / `SessionSummary`)
@@ -48,6 +53,10 @@ local kind, triggerName, isPeriodic = TrashedAPI.ClassifySpell(spellId, spellNam
     pullCount    = 1,                 -- total pulls when kind == "session"
     name         = "Patchwerk",       -- boss/mob name (pull) or zone/trial name (session)
     zone         = "Naxxramas",
+    mapId        = 533,               -- WotLK 3.3.5a Map.dbc ID or nil
+    bossNpcId    = 16028,             -- primary boss NPC entry ID (first of bossNpcIds) or nil
+    bossNpcIds   = { 16028 },         -- deduped boss NPC entry IDs (pull or across session pulls) or nil
+    encounter    = "patchwerk",       -- canonical folded encounter key (pulls only) or nil
     instanceType = "raid",            -- "open_world" | "party" | "raid" | "trial"
     isBoss       = true,
     isDummy      = false,
@@ -98,11 +107,12 @@ local kind, triggerName, isPeriodic = TrashedAPI.ClassifySpell(spellId, spellNam
     -- Player's per-spell breakdown keyed by numeric spellId (pets/totems rolled in with isPet = true)
     spells = {
         [1063079] = {
-            id         = 1063079,
-            name       = "Stormfang",
-            kind       = "Echo",           -- "Echo" | "Affix" | "Native" | "Other"
-            trigger    = "Windfury Attack",-- parent proc trigger if known, else nil
-            isPeriodic = false,
+            id             = 1063079,
+            name           = "Stormfang",
+            kind           = "Echo",           -- "Echo" | "Affix" | "Native" | "Other"
+            trigger        = "Windfury Attack",-- GetSpellInfo(triggerSpellId) when set (localized); else English fallback label (e.g. "Killing blow"), origin kind ("Echo"/"Affix") for mapped children without an explicit parent, or nil for direct native spells
+            triggerSpellId = 25504,            -- numeric parent trigger spell ID if known, else nil
+            isPeriodic     = false,
             isPet      = false,
             raw        = 3200000,
             effective  = 3150000,
@@ -191,7 +201,7 @@ if api then
         ))
     end
 
-    local kind, trigger, isPeriodic = api.ClassifySpell(1063079)
-    -- "Echo", "Windfury Attack", false
+    local kind, trigger, isPeriodic, triggerSpellId = api.ClassifySpell(1063079)
+    -- "Echo", "Windfury Attack", false, 25504
 end
 ```
