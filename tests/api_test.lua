@@ -8,7 +8,7 @@ local raidMembers = 0
 
 -- Minimal WoW 3.3.5a environment stubs
 _G.GetBuildInfo = function() return "3.3.5", "12340", "Jun 24 2010", 30300 end
-_G.GetAddOnMetadata = function(_, key) return key == "Version" and "1.4.1" or nil end
+_G.GetAddOnMetadata = function(_, key) return key == "Version" and "1.5.0" or nil end
 _G.GetLocale = function() return "enUS" end
 _G.GetTime = function() return nowClock end
 _G.time = function() return nowEpoch end
@@ -125,7 +125,7 @@ end
 -- 1. Version, recording state, and ClassifySpell
 local major, addonVer = api.GetVersion()
 assertEq(major, 1, "apiVersion")
-assertEq(addonVer, "1.4.1", "addonVersion")
+assertEq(addonVer, "1.5.0", "addonVersion")
 assertEq(api.IsRecording(), false, "IsRecording idle")
 
 local kind, trigger, isPeriodic, triggerSpellId = api.ClassifySpell(1063079, "Stormfang")

@@ -3,7 +3,7 @@ ns.addonName = addonName
 ns.standalone = addonName ~= "TrashUI" and addonName ~= "TrashHub"
 ns.hostName = not ns.standalone and addonName or nil
 local tocVer = GetAddOnMetadata and (GetAddOnMetadata(addonName, "Version") or GetAddOnMetadata("Trashed", "Version"))
-ns.version = (type(tocVer) == "string" and tocVer ~= "") and tocVer or "1.4.1"
+ns.version = (type(tocVer) == "string" and tocVer ~= "") and tocVer or "1.5.0"
 local buildOk = select(4, GetBuildInfo()) == 30300
 local hostActive = _G.TrashUITrashedLoaded or _G.TrashHubTrashedLoaded or (_G.SlashCmdList and _G.SlashCmdList.TRASHED)
 -- The standalone TOC loads after TrashUI/TrashHub. Only one copy can own the combat stream.

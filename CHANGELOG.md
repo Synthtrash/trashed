@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.0 (2027-01-02)
+
+Read-only `_G.TrashedAPI` v1 for external addons, ID-first multi-language support with a drop-in French (`frFR`) pack, and combat Resource Gains tracking across the meter, Timeline, and API.
+
+### Highlights
+
+- **Combat Resource Gains (`Resources` meter view & Timeline channel #5).** Tracks Mana, Rage, Energy, Runic Power, Focus, and Runes gained during active pulls and boss fights (`SPELL_ENERGIZE`, `SPELL_PERIODIC_ENERGIZE`, `SPELL_LEECH`, `SPELL_PERIODIC_LEECH`) with player rankings, click-to-drill-down per-spell/power-type breakdowns colored by WoW power type, `/trashed resources` (`mana`, `power`), Window 2 support, and a dedicated **Resource gains** Timeline channel where clicking `Targets` (`Mana`, `Rage`, `Energy`, `Runic Power`) filters both the curve and timestamped Combat log. Includes safe migration for existing `"Death logs"` default-view users and Tier B SavedVariables budget degradation.
+- **ID-first localization & French (`frFR`) support.** Added `Trashed/Locale.lua` (74 WotLK/TBC/Classic `Map.dbc` IDs, 541 boss/council NPC IDs across 441 encounters, `0xF130`/`0xF150` GUID parsing, spell IDs resolved via `GetSpellInfo(id)`, and compiled 3.3.5a `GlobalStrings` tooltip filters) and `Trashed/Locales/frFR.lua`. Fixes non-English boss & record detection (Gundrak, Halls of Stone, Pit of Saron vehicle bosses, councils), Timeline Major CDs, Echo source classification (`Open Wounds`, `Double Strike`, and `PerkDatabase` localized lookups), weapon imbues, training dummies, shields, and self-healing cached buff descriptions (`"7 secondes restantes"`). Adding new languages requires only dropping a data pack in `Trashed/Locales/<code>.lua`.
+- **Standalone `_G.TrashedAPI` v1 (`docs/API.md`).** Read-only pull/session snapshots and `PULL_ENDED` / `SESSION_ENDED` / `RESET` callbacks for external addons (`OptionalDeps: Trashed`) with `pcall` + deep-copy isolation, logged DPS + solo `OverflowHealth` `realDps`, locale-independent `mapId` / `bossNpcId` / `bossNpcIds` / `encounter` / `triggerSpellId`, and additive `resources` breakdowns.
+
 ## 1.4.1 (2026-12-31)
 
 Expanded class burst tracking, encounter and waystone aliases, Options version display, and new `/trashed` slash commands.
