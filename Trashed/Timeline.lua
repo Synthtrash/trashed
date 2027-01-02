@@ -19,11 +19,11 @@ local MAJOR_CD_NAMES = {
     ["unbreakable armor"] = true, ["summon gargoyle"] = true, ["hysteria"] = true, ["dancing rune weapon"] = true,
     ["starfall"] = true, ["tiger's fury"] = true,
 }
-local channels = {"damage", "taken", "healing", "received"}
-local titles = {"Damage done", "Damage taken", "Healing done", "Healing received"}
+local channels = {"damage", "taken", "healing", "received", "resources"}
+local titles = {"Damage done", "Damage taken", "Healing done", "Healing received", "Resource gains"}
 local sections = {"Sources", "Targets", "Abilities", "Combat log", "Buffs", "Debuffs"}
 local dimensions = {"source", "target", "id"}
-local rates = {"DPS", "DTPS", "HPS", "HPS"}
+local rates = {"DPS", "DTPS", "HPS", "HPS", "RPS"}
 local colors = {{.35,.83,1}, {1,.70,.28}, {.44,.91,.53}, {1,.48,.65}, {.76,.60,1}}
 local columns = {
     {"name", 240}, {"total", 104, "Amount"}, {"share", 66, "Share"}, {"rate", 86},
@@ -206,6 +206,13 @@ function T.MajorCDList(label, cache)
     end
     cache[label] = found
     return found
+end
+
+local function BinAmt(a, isRaw)
+    local v = a[isRaw and 1 or 2]
+    if v ~= nil then return v end
+    if isRaw then return a.raw or a.effective or 0 end
+    return a.effective or a.raw or 0
 end
 
 local function BinSpellVal(a, sid, isRaw)
@@ -811,7 +818,8 @@ function T.SamePullMates(rec, part, tab)
     local mField
     if tab == 2 then mField = "takenBy"
     elseif tab == 3 then mField = "healing"
-    elseif tab == 4 then mField = "receivedBy" end
+    elseif tab == 4 then mField = "receivedBy"
+    elseif tab == 5 then return out end
     local rows = Meter.Rows and Meter.Rows(m, part, nil, false, "effective", nil, mField)
     if not rows or #rows == 0 then return out end
     local myClass = T.PlayerClass(m, m.player) or (rec.build and rec.build.classToken)
@@ -908,6 +916,12 @@ function T.BuildMateCompare(f, cmp)
     if not m or not p then return end
     local mateKey = cmp.key
     local field = channels[f.tab]
+    if field == "resources" then
+        f.cmpMate, f.cmpSpells, f.cmpSum = cmp, {}, nil
+        f.cmpTotal, f.cmpDur, f.cmpDps = 0, f.duration, 0
+        f.cmpMelee, f.cmpMeleePct = nil, nil
+        return
+    end
     local metric = f.raw and "raw" or "effective"
     local spellFilter = f.filters and f.filters[3]
     local sum, total, spells = {}, 0, {}
@@ -1018,7 +1032,7 @@ function T.BuildCompare(f)
                         v = 0
                     end
                 else
-                    v = a[f.raw and 1 or 2] or 0
+                    v = BinAmt(a, f.raw)
                 end
                 if v > 0 then
                     local i = T.Bucket(f, max(0, bin.slot * bins.step - shift))
@@ -1170,14 +1184,24 @@ function T.Collect(f)
                     f.firstHit = f.firstHit or e.t
                 end
                 -- Keep the whole pull in the pickers even in an empty zoom window.
-                local target = e.target or "Unknown"
+                local target
+                if e.field == "resources" then
+                    target = (e.power ~= nil) and e.power or -1
+                else
+                    target = e.target or "Unknown"
+                end
                 if e.field == field then
                     if not names[1][e.source] then
                         names[1][e.source] = T.SourceLabel(m, e.source)
                     end
                     if not names[2][target] then
-                        names[2][target] = targets and targets[target] or target
-                        if targets and type(target) == "string" then f.byName = true end
+                        if field == "resources" then
+                            local ptInfo = Meter.POWER_TYPES and Meter.POWER_TYPES[target]
+                            names[2][target] = (ptInfo and ptInfo.name) or "Resource"
+                        else
+                            names[2][target] = targets and targets[target] or target
+                            if targets and type(target) == "string" then f.byName = true end
+                        end
                     end
                     if not names[3][e.id] then
                         local sp = m.spells[e.id]
@@ -1232,13 +1256,13 @@ function T.Collect(f)
                     for _, name in ipairs(channels) do
                         local a = bin[name]
                         if a then
-                            local amount = a[f.raw and 1 or 2]
+                            local amount = BinAmt(a, f.raw)
                             local hasSp = a.sp or a.spO or a.spR
                             if name == field and hasSp then
                                 f.hasBinSpells = true
                                 local binSum = AddBinSpells(f, i, a, names, selected, m)
                                 f.totals[name] = (f.totals[name] or 0) + binSum
-                                if not selected[3] or a[4] == selected[3] then
+                                if a[6] and (not selected[3] or a[4] == selected[3]) then
                                     f.hitCount = f.hitCount + 1
                                     f.logEntries[#f.logEntries + 1] = {bin = i, t = max(0, a[6] - shift), raw = a[3], id = a[4], source = a[5], crit = a[7]}
                                 elseif binSum > 0 then
@@ -1248,7 +1272,7 @@ function T.Collect(f)
                                 f.totals[name] = (f.totals[name] or 0) + amount
                                 f.hitCount = f.hitCount + 1
                                 local peakHit
-                                if not selected[3] or a[4] == selected[3] then
+                                if a[6] and (not selected[3] or a[4] == selected[3]) then
                                     peakHit = {bin = i, t = max(0, a[6] - shift), raw = a[3], id = a[4], source = a[5], crit = a[7]}
                                 end
                                 T.AddSeries(f, i, "all", amount, peakHit)
@@ -1275,7 +1299,7 @@ function T.Collect(f)
                         for _, name in ipairs(channels) do
                             local a = bin[name]
                             if a then
-                                local amount = a[f.raw and 1 or 2]
+                                local amount = BinAmt(a, f.raw)
                                 local hasSp = a.sp or a.spO or a.spR
                                 if name == field and hasSp then
                                     f.hasBinSpells = true
@@ -1305,6 +1329,16 @@ function T.Collect(f)
                 if p.taken and (p.taken[metric] or 0) > (f.totals.taken or 0) then f.totals.taken = p.taken[metric] end
                 if p.healing and (p.healing[metric] or 0) > (f.totals.healing or 0) then f.totals.healing = p.healing[metric] end
                 if p.received and (p.received[metric] or 0) > (f.totals.received or 0) then f.totals.received = p.received[metric] end
+                if p.resources then
+                    local pr = 0
+                    if p.resources.actors and m.player then
+                        local pa = p.resources.actors[m.player]
+                        pr = pa and pa.total or 0
+                    else
+                        pr = p.resources.total or 0
+                    end
+                    if pr > (f.totals.resources or 0) then f.totals.resources = pr end
+                end
             end
         end
     end
@@ -1350,6 +1384,85 @@ function T.FoldPullReport(f, rows, map)
     local field = channels[f.tab]
     local metric = f.raw and "raw" or "effective"
     local sec = f.section
+    if f.tab == 5 then
+        local res = p.resources
+        local pKey = m and m.player
+        local act = res and type(res.actors) == "table" and pKey and res.actors[pKey]
+        if not act or type(act.byPower) ~= "table" then return end
+        local pTypes = Meter.POWER_TYPES
+        local function emptyRow(key, name)
+            return {
+                key = key, name = name,
+                total = 0, hits = 0, crits = 0, peak = 0, excess = 0,
+                miss = 0, parry = 0, dodge = 0, block = 0, resist = 0,
+                min = nil, max = 0,
+                nHits = 0, nSum = 0, nMin = nil, nMax = 0,
+                cHits = 0, cSum = 0, cMin = nil, cMax = 0,
+                glancing = 0, crushing = 0, capHits = 0, casts = 0, dpc = 0,
+            }
+        end
+        local powerFilter = f.filters and f.filters[2]
+        local spellFilter = f.filters and f.filters[3]
+        if sec == 1 then
+            local selfLabel = T.SourceLabel(m, pKey)
+            for pt, pb in pairs(act.byPower) do
+                if (not powerFilter or pt == powerFilter) and type(pb.spells) == "table" then
+                    for sid, sp in pairs(pb.spells) do
+                        local amt = sp.amt or 0
+                        if amt > 0 and (not spellFilter or sid == spellFilter) then
+                            local caster = sp.from or selfLabel
+                            local r = map[caster]
+                            if not r then
+                                r = emptyRow(caster, caster)
+                                map[caster], rows[#rows + 1] = r, r
+                            end
+                            r.total = r.total + amt
+                            r.hits = r.hits + (sp.ticks or 0)
+                            local mx = sp.max or 0
+                            if mx > r.peak then r.peak, r.max = mx, mx end
+                        end
+                    end
+                end
+            end
+        elseif sec == 2 then
+            for pt, pb in pairs(act.byPower) do
+                local amt = pb.total or 0
+                if amt > 0 and (not powerFilter or pt == powerFilter) then
+                    local info = pTypes and pTypes[pt]
+                    local r = emptyRow(pt, (info and info.name) or ("Power " .. tostring(pt)))
+                    r.total = amt
+                    r.hits = pb.ticks or 0
+                    r.peak = pb.max or 0
+                    r.max = r.peak
+                    map[pt], rows[#rows + 1] = r, r
+                end
+            end
+        else
+            for pt, pb in pairs(act.byPower) do
+                if (not powerFilter or pt == powerFilter) and type(pb.spells) == "table" then
+                    for sid, sp in pairs(pb.spells) do
+                        local amt = sp.amt or 0
+                        if amt > 0 and (not spellFilter or sid == spellFilter) then
+                            local r = map[sid]
+                            if not r then
+                                local sm = m.spells and m.spells[sid]
+                                local sname = (sm and sm.name) or (f.names and f.names[3] and f.names[3][sid])
+                                    or (type(sid) == "number" and GetSpellInfo and GetSpellInfo(sid))
+                                    or ("Spell #" .. tostring(sid))
+                                r = emptyRow(sid, sname)
+                                map[sid], rows[#rows + 1] = r, r
+                            end
+                            r.total = r.total + amt
+                            r.hits = r.hits + (sp.ticks or 0)
+                            local mx = sp.max or 0
+                            if mx > r.peak then r.peak, r.max = mx, mx end
+                        end
+                    end
+                end
+            end
+        end
+        return
+    end
     local mField
     if field ~= "damage" then mField = field end
     if sec == 1 then
@@ -1560,7 +1673,12 @@ function T.Breakdown(f)
         end
     else
         for _, e in ipairs(f.logEntries) do
-            local key = e[field] or "Unknown"
+            local key
+            if f.tab == 5 and f.section == 2 then
+                key = (e.power ~= nil) and e.power or -1
+            else
+                key = e[field] or "Unknown"
+            end
             local r = map[key]
             if not r then
                 r = {
@@ -1615,18 +1733,23 @@ function T.Breakdown(f)
         r.rate = f.seconds and r.total / f.seconds or 0
         r.crit = r.hits > 0 and (100 * r.crits / r.hits) or 0
         r.avg = r.hits > 0 and (r.total / r.hits) or 0
-        local c = 0
-        if sec == 3 then
-            c = T.SpellCastsCount(p, srcFilter, r.key)
-        elseif sec == 1 then
-            c = T.ActorCastsCount(p, r.key)
-        end
-        if c > 0 then
-            r.casts, r.castsReal = c, true
-        else
+        if f.tab == 5 then
             r.casts, r.castsReal = r.hits, false
+            r.dpc = r.hits > 0 and (r.total / r.hits) or 0
+        else
+            local c = 0
+            if sec == 3 then
+                c = T.SpellCastsCount(p, srcFilter, r.key)
+            elseif sec == 1 then
+                c = T.ActorCastsCount(p, r.key)
+            end
+            if c > 0 then
+                r.casts, r.castsReal = c, true
+            else
+                r.casts, r.castsReal = r.hits, false
+            end
+            r.dpc = r.casts > 0 and (r.total / r.casts) or 0
         end
-        r.dpc = r.casts > 0 and (r.total / r.casts) or 0
     end
     f.report = rows
 end
@@ -1731,7 +1854,7 @@ function T.DirtyKey(f, rec, focus, raw)
     end
     local bins = m and m.timeline
     local bn = bins and #bins or 0
-    local b1, b2, b3, b4, bm, bp = 0, 0, 0, 0, 0, 0
+    local b1, b2, b3, b4, b5, bm, bp = 0, 0, 0, 0, 0, 0, 0
     if bins and bn > 0 then
         local lb = bins[bn]
         if lb then
@@ -1740,6 +1863,7 @@ function T.DirtyKey(f, rec, focus, raw)
             if lb.taken then b2 = lb.taken[1] or 0 end
             if lb.healing then b3 = lb.healing[1] or 0 end
             if lb.received then b4 = lb.received[1] or 0 end
+            if lb.resources then b5 = lb.resources[1] or lb.resources.raw or lb.resources.effective or 0 end
         end
     end
     local bw = rec and rec.burstWindows
@@ -1754,6 +1878,7 @@ function T.DirtyKey(f, rec, focus, raw)
     local cdN = focus and focus.cdEvents and #focus.cdEvents or 0
     local ecN = focus and focus.enemyCasts and #focus.enemyCasts or 0
     local capN = focus and focus.capHits or 0
+    local resN = focus and focus.resources and focus.resources.total or 0
     local rhN = 0
     if focus and focus.realHp then for _, e in pairs(focus.realHp) do rhN = rhN + (e.dropped or 0) end end
     local fl = f.filters or {}
@@ -1766,9 +1891,9 @@ function T.DirtyKey(f, rec, focus, raw)
         tostring(focus and focus.hasTrace or false), tostring(focus and focus.traceGap or false),
         tostring(focus and focus.meleeEnd or 0),
         tostring(m and #m.pulls or 0), tostring(m and m.deaths and #m.deaths or 0),
-        cdN, ecN, capN, rhN,
+        cdN, ecN, capN, rhN, resN,
         tn, tl, tf, tp, tt, tr,
-        bn, bp, b1, b2, b3, b4, bm,
+        bn, bp, b1, b2, b3, b4, b5, bm,
         bwn, bws, bwe, dn, ndn,
         f.tab or 1, f.section or 3, f.sort or 2, tostring(f.ascending or false),
         tostring(raw or false), tostring(f.combined or false), f.offset or 0,
@@ -2464,13 +2589,13 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
     fn.AttachTip(st.closeBtn, "Close timeline")
 
     for i, name in ipairs(titles) do
-        local b = fn.Button(st.chart, 14 + (i-1)*215, 42, 211, 38, name, function()
+        local b = fn.Button(st.chart, 14 + (i-1)*172, 42, 168, 38, name, function()
             f.tab, f.filters, f.avoidOnly = i, {}, false
             fn.ClearSelection()
             f:Draw()
         end)
-        T.Place(b.label, b, 6, 2, 199, 15)
-        b.value = fn.Text(b, 6, 17, 199, 18, 13, true, "CENTER")
+        T.Place(b.label, b, 6, 2, 156, 15)
+        b.value = fn.Text(b, 6, 17, 156, 18, 13, true, "CENTER")
         b.underline = b:CreateTexture(nil, "OVERLAY")
         b.underline:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT", 0, 0)
         b.underline:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", 0, 0)
@@ -2828,9 +2953,14 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
         local t = GameTooltip
         t:SetOwner(row, T.TipAnchor(row)); t:ClearLines(); t:AddLine(r.name)
         t:AddDoubleLine(f.raw and "Raw" or "Effective", Comma(r.total))
-        t:AddDoubleLine(f.tab > 2 and "Overheal" or "Overkill", Comma(r.excess))
-        t:AddDoubleLine("Hits / critical", r.hits .. " / " .. r.crits)
-        t:AddDoubleLine("Average / maximum", Comma(r.avg) .. " / " .. Comma(r.peak))
+        if f.tab == 5 then
+            t:AddDoubleLine("Gain / tick", Comma(r.avg))
+            t:AddDoubleLine("Ticks / maximum", Comma(r.hits) .. " / " .. Comma(r.peak))
+        else
+            t:AddDoubleLine((f.tab == 3 or f.tab == 4) and "Overheal" or "Overkill", Comma(r.excess))
+            t:AddDoubleLine("Hits / critical", r.hits .. " / " .. r.crits)
+            t:AddDoubleLine("Average / maximum", Comma(r.avg) .. " / " .. Comma(r.peak))
+        end
         if r.hits > 0 then
             if (r.nHits or 0) > 0 then
                 t:AddDoubleLine("Normal (Min/Avg/Max)", fmt("%d (%.1f%%) · %s / %s / %s",
@@ -2853,7 +2983,7 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
                     p.danger[1], p.danger[2], p.danger[3], p.danger[1], p.danger[2], p.danger[3])
             end
         end
-        if (r.casts or 0) > 0 then
+        if (r.casts or 0) > 0 and (f.tab ~= 5 or r.castsReal) then
             local unit = r.castsReal and "cast" or "hit"
             t:AddDoubleLine(r.castsReal and "Casts / per cast" or "Hits / per hit",
                 fmt("%s %ss · %s / %s", Comma(r.casts), unit, fn.FmtNum(r.dpc or 0), unit))
@@ -3173,9 +3303,17 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
     end
 
     function fn.FocusReport(e)
-        local key = e and (e[dimensions[fn.ReportSection()]] or "Unknown")
+        local sec = fn.ReportSection()
+        local key
+        if e then
+            if f.tab == 5 and sec == 2 then
+                key = (e.power ~= nil) and e.power or -1
+            else
+                key = e[dimensions[sec]] or "Unknown"
+            end
+        end
         for _, row in ipairs(st.reportRows) do
-            if key and key == row.key then row.stripe:Show() else row.stripe:Hide() end
+            if key ~= nil and key == row.key then row.stripe:Show() else row.stripe:Hide() end
         end
     end
 
@@ -3186,11 +3324,17 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
         f.reportOffset = min(f.reportOffset, max(0, n-#st.reportRows))
         for i, b in ipairs(st.reportHeaders) do
             local label = columns[i][3] or (i == 1 and sections[sec] or rates[f.tab])
-            if f.tab > 2 then
+            if f.tab == 3 or f.tab == 4 then
                 if i == 7 then label = "Avg heal"
                 elseif i == 8 then label = "Max heal"
                 elseif i == 14 then label = "Min heal"
                 elseif i == 17 then label = "HPC" end
+            elseif f.tab == 5 then
+                if i == 5 then label = "Ticks"
+                elseif i == 7 then label = "Avg gain"
+                elseif i == 8 then label = "Max gain"
+                elseif i == 14 then label = "Min gain"
+                elseif i == 17 then label = "GPC" end
             end
             if f.sort == i then label = label .. (f.ascending and " ^" or " v") end
             T.Paint(b.label, label, f.sort == i and p.accent or p.ink)
@@ -3251,7 +3395,14 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
         local spellName = (spell and spell.name) or ("Spell #" .. tostring(e.id))
         t:AddLine(T.Clock(e.t, true) .. "  ·  " .. spellName)
         local srcName = (f.names and f.names[1] and f.names[1][e.source]) or T.SourceLabel(m, e.source)
-        local dstName = e.target and ((f.names and f.names[2] and f.names[2][e.target]) or e.target) or "Unknown"
+        local dstName
+        if f.tab == 5 then
+            local dstKey = (e.power ~= nil) and e.power or -1
+            local pInfo = Meter.POWER_TYPES and e.power ~= nil and Meter.POWER_TYPES[e.power]
+            dstName = (pInfo and pInfo.name) or (f.names and f.names[2] and f.names[2][dstKey]) or "Resource"
+        else
+            dstName = e.target and ((f.names and f.names[2] and f.names[2][e.target]) or e.target) or "Unknown"
+        end
         t:AddLine(srcName .. " > " .. dstName, p.muted[1], p.muted[2], p.muted[3])
         if e.miss then
             t:AddDoubleLine("Result", T.MissLabel(e.miss), p.muted[1], p.muted[2], p.muted[3], p.danger[1], p.danger[2], p.danger[3])
@@ -3266,7 +3417,8 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
             if e.tick then tags[#tags + 1] = "Tick" end
             if e.cap then tags[#tags + 1] = "32-bit Cap" end
             local tagTxt = #tags > 0 and (" (" .. table.concat(tags, ", ") .. ")") or ""
-            t:AddDoubleLine(f.raw and "Raw" or "Effective", Comma(f.raw and e.raw or e.effective) .. tagTxt,
+            local valLbl = f.tab == 5 and "Gained" or (f.raw and "Raw" or "Effective")
+            t:AddDoubleLine(valLbl, Comma(f.raw and e.raw or e.effective) .. tagTxt,
                 p.muted[1], p.muted[2], p.muted[3], 1, 1, 1)
             if e.ap or e.sp then
                 local stTxt = (e.ap and ("AP " .. Comma(e.ap)) or "") .. (e.ap and e.sp and " · " or "") .. (e.sp and ("SP " .. Comma(e.sp)) or "")
@@ -3288,7 +3440,7 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
             end
         end
         t:AddLine(" ")
-        t:AddLine("Your buffs at hit:", p.accent[1], p.accent[2], p.accent[3])
+        t:AddLine(f.tab == 5 and "Your buffs at gain:" or "Your buffs at hit:", p.accent[1], p.accent[2], p.accent[3])
         t:AddLine(buffTxt, buffCol[1], buffCol[2], buffCol[3], true)
         if f.tab == 1 then
             local debuffTxt, debuffCol
@@ -3374,7 +3526,12 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
                 T.Paint(c[1], T.Clock(e.t, true), active and p.accent or p.ink)
                 T.Paint(c[2], spellName, e.miss and p.muted or color)
                 T.Paint(c[3], f.names[1][e.source] or T.SourceLabel(m, e.source), p.ink)
-                T.Paint(c[4], e.target and (f.names[2][e.target] or e.target) or (f.exact and "Unknown" or "-"), p.ink)
+                if f.tab == 5 and f.exact then
+                    local dstKey = (e.power ~= nil) and e.power or -1
+                    T.Paint(c[4], f.names[2][dstKey] or "Resource", p.ink)
+                else
+                    T.Paint(c[4], e.target and (f.names[2][e.target] or e.target) or (f.exact and "Unknown" or "-"), p.ink)
+                end
                 if e.miss then
                     local mlabel = T.MissLabel(e.miss)
                     local u = tostring(e.miss):upper()
@@ -3384,9 +3541,21 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
                     T.Paint(c[8], "-", p.muted)
                 else
                     local cause, periodic = Meter.ProcSource(e.id)
-                    local kind = not f.exact and "Peak" or (e.tick or periodic) and "Tick" or f.tab > 2 and "Heal" or "Hit"
+                    local pInfo = (f.tab == 5 and f.exact and Meter.POWER_TYPES and e.power ~= nil) and Meter.POWER_TYPES[e.power] or nil
+                    local kind
+                    if not f.exact then
+                        kind = "Peak"
+                    elseif f.tab == 5 then
+                        kind = (pInfo and pInfo.short) or "Gain"
+                    elseif e.tick or periodic then
+                        kind = "Tick"
+                    elseif f.tab == 3 or f.tab == 4 then
+                        kind = "Heal"
+                    else
+                        kind = "Hit"
+                    end
                     local result = e.crit and kind .. " crit" or kind
-                    local resColor = e.crit and p.warn or p.muted
+                    local resColor = e.crit and p.warn or (pInfo and pInfo.color) or p.muted
                     local hasPart = false
                     if (e.blocked or 0) > 0 then result = result .. " · Blk"; hasPart = true end
                     if (e.resisted or 0) > 0 then result = result .. " · Res"; hasPart = true end
@@ -3541,7 +3710,10 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
         else
             label = fmt("%s   %s%s   %s   ·   %s", T.Clock(e.t, f.precise), Comma(e.raw), e.crit and " crit" or "", spellName, sourceLabel)
         end
-        if f.exact then
+        if f.tab == 5 and f.exact then
+            local dstKey = (e.power ~= nil) and e.power or -1
+            label = label .. "  >  " .. (f.names[2][dstKey] or "Resource")
+        elseif f.exact then
             label = label .. "  >  " .. (e.target and (f.names[2][e.target] or e.target) or "Unknown")
         elseif e.target then
             label = label .. "  >  " .. (f.names[2][e.target] or e.target)
@@ -3555,9 +3727,14 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
         local info
         if e.miss then
             info = fmt("%s  ·  %s  ·  Avoided (%s)", origin or (spell and spell.kind or "Attack"), school and school.name or "Unknown school", T.MissLabel(e.miss))
+        elseif f.tab == 5 then
+            local pInfo = Meter.POWER_TYPES and e.power ~= nil and Meter.POWER_TYPES[e.power]
+            local pName = (pInfo and pInfo.name) or "Resource"
+            info = fmt("%s  ·  %s  ·  %s  ·  Gained %s", origin or (spell and spell.kind or "Resource"), pName,
+                (e.tick or periodic) and "Periodic" or "Direct", Comma(e.effective or e.raw or 0))
         else
             info = fmt("%s  ·  %s  ·  %s  ·  Raw %s  ·  Effective %s  ·  %s %s", origin or (spell and spell.kind or "Attack"), school and school.name or "Unknown school",
-                (e.tick or periodic) and "Periodic" or "Direct", Comma(e.raw), Comma(e.effective), f.tab > 2 and "Overheal" or "Overkill", Comma(e.raw-e.effective))
+                (e.tick or periodic) and "Periodic" or "Direct", Comma(e.raw), Comma(e.effective), (f.tab == 3 or f.tab == 4) and "Overheal" or "Overkill", Comma(e.raw-e.effective))
             if e.resisted then info = info .. "  ·  Resisted " .. Comma(e.resisted) end
             if e.blocked then info = info .. "  ·  Blocked " .. Comma(e.blocked) end
             if e.absorbed then info = info .. "  ·  Absorbed " .. Comma(e.absorbed) end
@@ -3565,10 +3742,12 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
         T.Paint(ui.detail, info, p.ink)
         local s, proc = f.byID[e.id], f.procs[e.id]
         local text
-        if s then
+        if s and f.tab == 5 then
+            text = fmt("Visible range  ·  %s  ·  %s total  ·  Ticks: %d", spellName, Comma(s.total), s.hits)
+        elseif s then
             text = fmt("Visible range  ·  %s  ·  %s total  ·  Hits: %d  ·  Crits: %d (%.1f%%)", spellName, Comma(s.total), s.hits, s.crits, 100*s.crits/s.hits)
         else
-            text = fmt("Visible range  ·  %s  ·  0 hits", spellName)
+            text = fmt("Visible range  ·  %s  ·  0 %s", spellName, f.tab == 5 and "ticks" or "hits")
         end
         local avRec = f.avoid and f.avoid.bySpell[e.id]
         if avRec and avRec.total > 0 then
@@ -3809,7 +3988,8 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
             local dmgPart
             if (f.cmpTotal or 0) > 0 then
                 local pct = (f.total - f.cmpTotal) * 100 / f.cmpTotal
-                dmgPart = fmt("vs %s: %+.1f%% dmg", clbl, pct)
+                local chWord = f.tab == 5 and "gain" or ((f.tab == 3 or f.tab == 4) and "heal" or "dmg")
+                dmgPart = fmt("vs %s: %+.1f%% %s", clbl, pct, chWord)
             else
                 dmgPart = fmt("vs %s: %s vs 0", clbl, fn.FmtNum(f.total))
             end
@@ -4230,7 +4410,7 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
             or focus.traceGap and "Partial hits"
             or self.missing and ("Hits from " .. T.Clock(self.firstHit))
             or next(self.filters) and "Filtered"
-            or (self.tab == 2 or self.tab == 4) and "To you" or "Group + pets"
+            or (self.tab == 2 or self.tab == 4 or self.tab == 5) and "To you" or "Group + pets"
         if self.missing and self.firstHit > self.left + EPS and self.firstHit < self.duration then
             st.retained:Show(); ui.mode:SetWidth(90)
         else st.retained:Hide(); ui.mode:SetWidth(172) end
@@ -4258,7 +4438,22 @@ function ns.CreateTrashedTimeline(Short, DamageSchool)
         self.dirtyKey = T.DirtyKey(self, rec, focus, self.raw)
     end
 
-    function f:Refresh(rec, segment, palette, raw, face, bold, flags, force)
+    function f:SetTab(tab)
+        if type(tab) == "number" and tab >= 1 and tab <= #channels then
+            self.tab, self.filters, self.avoidOnly = tab, {}, false
+            self.dirtyKey = nil
+            fn.ClearSelection()
+            if self.rec and self.palette and self:IsShown() then self:Draw() end
+        end
+    end
+
+    function f:Refresh(rec, segment, palette, raw, face, bold, flags, force, initialTab)
+        if type(initialTab) == "number" and initialTab >= 1 and initialTab <= #channels then
+            self.tab, self.filters, self.avoidOnly = initialTab, {}, false
+            fn.ClearSelection()
+        elseif not self.tab or self.tab < 1 or self.tab > #channels then
+            self.tab = 1
+        end
         self.pending = {rec = rec, segment = segment, palette = palette, raw = raw, face = face, bold = bold, flags = flags}
         if self.frozen and self:IsShown() then return end
 

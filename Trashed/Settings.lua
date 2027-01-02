@@ -25,6 +25,7 @@ local menu = {
     Metric("meterShowCooldowns", "Cooldowns", "Defensive and raid cooldowns used."),
     Metric("meterShowAvoidable", "Enemy spells", "Enemy abilities and which players got hit."),
     Metric("meterShowThreat", "Threat", "Live threat against your current target."),
+    Metric("meterShowResources", "Resources", "Mana, Rage, Energy, Runic Power and Focus gained by player and spell."),
 }
 local meterViews = {}
 for i, option in ipairs(menu) do meterViews[i], option.value = option.label, i end
@@ -103,7 +104,15 @@ end
 local hitDetails = Check("meterTimelineDetails", "Record boss and dummy hits", true)
 hitDetails.tooltip = "Keep the latest 4,096 boss and training dummy events per run, including procs and active effects."
 
-local secondViews = {"Damage", "Healing", "Taken", "Deaths", "Utility", "Procs", "Absorbs", "Overhealing", "Debuffs", "Cooldowns", "Enemy spells", "Threat"}
+local function MigrateDefaults(cfg)
+    -- Appending Resources at menu[17] shifts "Death logs" from 17 to 18.
+    -- Preserve existing users who chose "Death logs" as their default view.
+    if type(cfg) == "table" and cfg.meterShowResources == nil and cfg.meterDefaultView == 17 then
+        cfg.meterDefaultView = 18
+    end
+end
+
+local secondViews = {"Damage", "Healing", "Taken", "Deaths", "Utility", "Procs", "Absorbs", "Overhealing", "Debuffs", "Cooldowns", "Enemy spells", "Threat", "Resources"}
 local strataLevels = {"LOW", "MEDIUM", "HIGH", "DIALOG"}
 
 local groups = {
@@ -199,7 +208,7 @@ local groups = {
     {label = "Metric menu", visual = true, controls = (function()
         local list = {}
         for i = 1, #menu do list[i] = menu[i] end
-        list[#list + 1] = Hidden(TextOpt("meterMetricOrder", "Metric menu order", "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16"))
+        list[#list + 1] = Hidden(TextOpt("meterMetricOrder", "Metric menu order", "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17"))
         return list
     end)()},
 }
@@ -214,6 +223,7 @@ ns.TrashedSettings = {
     FooterOrder = FooterOrder,
     FormatOrder = FormatOrder,
     DefaultView = DefaultView,
+    MigrateDefaults = MigrateDefaults,
     soloFilters = soloFilters,
     meterWidth = meterWidth,
     meterRows = meterRows,

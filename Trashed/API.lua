@@ -288,6 +288,57 @@ local function ResolveBossIds(kind, meterRun, segment)
     return bossNpcId, bossNpcIds, enc
 end
 
+local function BuildResourcesSummary(kind, meterRun, segment, playerKey, duration)
+    local res = segment and segment.resources
+    local act = res and type(res.actors) == "table" and playerKey and res.actors[playerKey]
+    if not act or not act.total or act.total <= 0 then return nil end
+    local spellMeta = meterRun and meterRun.spells or {}
+    local pTypes = Meter and Meter.POWER_TYPES or nil
+    local byPower = {}
+    if type(act.byPower) == "table" then
+        for powerType, pb in pairs(act.byPower) do
+            if type(pb) == "table" and (pb.total or 0) > 0 then
+                local pInfo = pTypes and pTypes[powerType]
+                local pTotal = pb.total
+                local spellsOut = {}
+                if type(pb.spells) == "table" then
+                    for spellId, sp in pairs(pb.spells) do
+                        if type(sp) == "table" and (sp.amt or 0) > 0 then
+                            local meta = spellMeta[spellId]
+                            local spellName = (meta and meta.name)
+                                or (type(spellId) == "number" and GetSpellInfo and GetSpellInfo(spellId))
+                                or tostring(spellId)
+                            spellsOut[spellId] = {
+                                id = spellId,
+                                name = spellName,
+                                total = sp.amt,
+                                share = pTotal > 0 and (sp.amt / pTotal) or 0,
+                                perSec = duration > 0 and (sp.amt / duration) or 0,
+                                ticks = sp.ticks or 0,
+                                maxGain = sp.max or 0,
+                                from = sp.from,
+                            }
+                        end
+                    end
+                end
+                byPower[powerType] = {
+                    name = (pInfo and pInfo.name) or ("Power " .. tostring(powerType)),
+                    total = pTotal,
+                    perSec = duration > 0 and (pTotal / duration) or 0,
+                    ticks = pb.ticks or 0,
+                    maxGain = pb.max or 0,
+                    spells = spellsOut,
+                }
+            end
+        end
+    end
+    if not next(byPower) then return nil end
+    return {
+        total = act.total,
+        byPower = byPower,
+    }
+end
+
 local function BuildSummary(kind, rec, meterRun, segment)
     if not meterRun or not segment then return nil end
     local playerKey = meterRun.player
@@ -438,6 +489,7 @@ local function BuildSummary(kind, rec, meterRun, segment)
         realHp = realHp,
         byOrigin = byOrigin,
         spells = spells,
+        resources = BuildResourcesSummary(kind, meterRun, segment, playerKey, duration),
         build = BuildSnapshotFromRec(rec),
     }
 end

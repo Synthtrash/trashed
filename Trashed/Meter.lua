@@ -685,7 +685,7 @@ end
 
 -- Each encounter starts at zero. A run shares one sample budget.
 local MAX_SAMPLES = 512
-local channels = {"damage", "taken", "healing", "received"}
+local channels = {"damage", "taken", "healing", "received", "resources"}
 local function MergeSpellMap(dst, src)
     if not src then return dst end
     dst = dst or {}
@@ -2740,6 +2740,127 @@ function Meter.Aura(rec, now, subEvent, playerGUID, src, name, flags, dest, targ
         if pe and not pe.since then pe.since = now; pe.apps = pe.apps + 1 end
         if re and not re.since then re.since = now; re.apps = re.apps + 1 end
     end
+end
+
+Meter.POWER_TYPES = {
+    [0] = { name = "Mana",        short = "Mana",   color = { .28, .62, 1.0 } },
+    [1] = { name = "Rage",        short = "Rage",   color = { .95, .30, .30 } },
+    [2] = { name = "Focus",       short = "Focus",  color = { 1.0, .56, .25 } },
+    [3] = { name = "Energy",      short = "Energy", color = { 1.0, .86, .25 } },
+    [5] = { name = "Runes",       short = "Runes",  color = { .55, .78, .92 } },
+    [6] = { name = "Runic Power", short = "Runic",  color = { .24, .86, .95 } },
+}
+
+function Extra.AddResource(seg, actorKey, powerType, spellId, amount, casterName, playerKey)
+    local res = seg.resources
+    if not res then
+        res = { total = 0, byPower = {}, actors = {} }
+        seg.resources = res
+    end
+    local act = res.actors[actorKey]
+    if not act then
+        if (playerKey == nil or actorKey ~= playerKey) and Extra.CountKeys(res.actors) >= 40 then return end
+        act = { total = 0, byPower = {} }
+        res.actors[actorKey] = act
+    end
+    local pb = act.byPower[powerType]
+    if not pb then
+        if Extra.CountKeys(act.byPower) >= 6 then return end
+        pb = { total = 0, ticks = 0, max = 0, spells = {} }
+        act.byPower[powerType] = pb
+    end
+    local sp = pb.spells[spellId]
+    if not sp then
+        if Extra.CountKeys(pb.spells) >= 48 then return end
+        sp = { amt = 0, ticks = 0, max = 0 }
+        pb.spells[spellId] = sp
+    end
+    if casterName == "" then casterName = nil end
+    if sp.ticks == 0 then
+        sp.from = casterName
+    elseif sp.from ~= casterName then
+        sp.from = "Multiple"
+    end
+    res.total = res.total + amount
+    res.byPower[powerType] = (res.byPower[powerType] or 0) + amount
+    act.total = act.total + amount
+    pb.total = pb.total + amount
+    pb.ticks = pb.ticks + 1
+    if amount > pb.max then pb.max = amount end
+    sp.amt = sp.amt + amount
+    sp.ticks = sp.ticks + 1
+    if amount > sp.max then sp.max = amount end
+end
+
+function Meter.Resource(rec, now, playerGUID, subEvent, srcGUID, srcName, srcFlags, dstGUID, dstName, dstFlags, spellId, spellName, amount, powerType, sessionStart)
+    if not rec or not pull or not run or run ~= rec.meter then return end
+    if type(amount) ~= "number" or amount <= 0 or amount ~= amount or amount == math.huge then return end
+    if Meter.POWER_TYPES[powerType] == nil then return end
+    if not run.player and playerGUID then run.player = playerGUID end
+    local isLeech = (subEvent == "SPELL_LEECH" or subEvent == "SPELL_PERIODIC_LEECH")
+    local recipGUID, recipName, recipFlags
+    if isLeech then
+        recipGUID, recipName, recipFlags = srcGUID, srcName, srcFlags
+    else
+        recipGUID, recipName, recipFlags = dstGUID, dstName, dstFlags
+    end
+    local isMe = (playerGUID ~= nil and recipGUID == playerGUID)
+    if not isMe and not (recipGUID and recipFlags and recipFlags % 8 ~= 0 and Flag(recipFlags, 0x400)) then return end
+    local recipKey = recipGUID
+    if not recipKey then return end
+    if not run.sources[recipKey] then
+        local class
+        if recipFlags and Flag(recipFlags, 0x400) and GetPlayerInfoByGUID then
+            class = select(2, GetPlayerInfoByGUID(recipGUID))
+        end
+        run.sources[recipKey] = { name = recipName or recipGUID, classToken = class }
+    end
+    local id = spellId or spellName or 0
+    Extra.EnsureSpell(run.spells, id, spellName)
+    local casterKey, casterLabel
+    local srcOwner = srcGUID and owners and owners[srcGUID] or nil
+    if srcOwner then
+        if srcOwner ~= recipKey then
+            casterKey = srcOwner
+            casterLabel = (run.sources[srcOwner] and run.sources[srcOwner].name) or srcName
+        end
+    elseif srcGUID and srcGUID ~= recipGUID then
+        if srcFlags and srcFlags % 8 ~= 0 and Flag(srcFlags, 0x400) then
+            casterKey = srcGUID
+            if not run.sources[casterKey] then
+                local cClass
+                if GetPlayerInfoByGUID then
+                    cClass = select(2, GetPlayerInfoByGUID(srcGUID))
+                end
+                run.sources[casterKey] = { name = srcName or "Unknown", classToken = cClass }
+            end
+        end
+        casterLabel = srcName
+    end
+    if casterLabel == "" or casterLabel == recipName then casterLabel = nil end
+    local playerKey = run.player or playerGUID
+    Extra.AddResource(run, recipKey, powerType, id, amount, casterLabel, playerKey)
+    Extra.AddResource(pull, recipKey, powerType, id, amount, casterLabel, playerKey)
+    if isMe then
+        local baseStart = type(sessionStart) == "number" and sessionStart or Extra.sessionStart
+        if type(baseStart) == "number" then
+            local relT = now - baseStart
+            local traceKey = casterKey or recipKey
+            Sample(relT, "resources", traceKey, id, amount, amount, false)
+            if timelineTargets and not pull.timelineEnd then
+                local e = Trace(relT, "resources", traceKey, id)
+                if e then
+                    e.raw = amount
+                    e.effective = amount
+                    e.power = powerType
+                    if subEvent == "SPELL_PERIODIC_ENERGIZE" or subEvent == "SPELL_PERIODIC_LEECH" then
+                        e.tick = true
+                    end
+                end
+            end
+        end
+    end
+    Meter.Dirty()
 end
 
 function Meter.SetRaidMark(guid, mark)
