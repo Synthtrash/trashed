@@ -4623,7 +4623,7 @@ SlashCmdList.TRASHED = function(msg)
         return
     end
     if cmd == "version" or cmd == "ver" then
-        DEFAULT_CHAT_FRAME:AddMessage("|cff73c7ffTrashed!|r v" .. tostring(ns.version or "1.4.1"))
+        DEFAULT_CHAT_FRAME:AddMessage("|cff73c7ffTrashed!|r v" .. tostring(ns.version or "1.5.0"))
         return
     end
     if cmd == "settings" then U.OpenSettings(); return end
